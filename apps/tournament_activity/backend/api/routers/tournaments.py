@@ -16,6 +16,7 @@ import json
 import os
 import re
 import unicodedata
+from urllib.parse import quote
 
 # PDF保存ディレクトリ
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'uploads', 'guidelines')
@@ -601,6 +602,16 @@ async def upload_guideline_base64(tournament_id: str, request: GuidelineBase64Re
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _content_disposition(disposition: str, filename: str) -> str:
+    """Content-Disposition ヘッダーを作る。
+
+    ヘッダーは latin-1 しか送れないので、日本語を含む名前（例: 足立区の大会ID）を
+    そのまま入れると 500 になる。ASCII の代替名と RFC 5987 の filename* を併記する。
+    """
+    ascii_name = filename.encode('ascii', 'replace').decode('ascii').replace('?', '_').replace('"', '_')
+    return f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
+
+
 @router.get("/tournaments/guideline/{tournament_id}")
 async def get_guideline(tournament_id: str):
     """大会要項ファイルを取得"""
@@ -626,7 +637,7 @@ async def get_guideline(tournament_id: str):
         return FileResponse(
             filepath,
             media_type=mime,
-            headers={'Content-Disposition': f'{disposition}; filename="{dl_filename}"'},
+            headers={'Content-Disposition': _content_disposition(disposition, dl_filename)},
         )
     except HTTPException:
         raise
