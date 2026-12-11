@@ -106,6 +106,25 @@ class PlayerPermissionUpdate(BaseModel):
     member_level: Optional[int] = None
     managed_ward_id: Optional[int] = None
     practice_admin: Optional[int] = None
+    # 全選手の閲覧（1=見るだけ可）。編集・削除はできない
+    view_all_players: Optional[int] = None
+
+
+# player_mst.view_all_players は後から足した列。初回の権限更新で用意する
+_view_all_column_ready = False
+
+
+async def _ensure_view_all_column():
+    global _view_all_column_ready
+    if _view_all_column_ready:
+        return
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "ALTER TABLE player_mst ADD COLUMN IF NOT EXISTS "
+                "view_all_players TINYINT NOT NULL DEFAULT 0"
+            )
+    _view_all_column_ready = True
 
 
 class PlayerWardFlagsUpdate(BaseModel):
@@ -697,6 +716,11 @@ async def update_player_permissions(player_id: int, permissions: PlayerPermissio
         update_data = permissions.model_dump(exclude_none=True)
         if not update_data:
             return {"success": True, "message": "権限を更新しました"}
+
+        if 'view_all_players' in update_data:
+            if update_data['view_all_players'] not in (0, 1):
+                raise HTTPException(status_code=400, detail="view_all_players は 0 か 1 です")
+            await _ensure_view_all_column()
 
         result = await db.execute_query(
             'player_mst',
