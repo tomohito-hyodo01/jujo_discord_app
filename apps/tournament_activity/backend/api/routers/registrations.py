@@ -15,6 +15,7 @@ from api.deadline_utils import is_deadline_passed
 from api.jsta_utils import is_valid_jsta_number
 from api.ward_webhooks import get_ward_webhook_url
 import httpx
+import json
 import os
 
 router = APIRouter()
@@ -559,6 +560,53 @@ async def update_team(registration_id: int, request: TeamUpdateRequest):
                             )
 
     return {"success": True, "message": "チームメンバーを変更しました"}
+
+
+def _collect_ward_applicants(rows) -> dict:
+    """申込行から、出場する選手のIDと申込者のDiscord IDを重複なく集める
+
+    pair2 は団体戦メンバーのIDリスト（JSON文字列のこともある）。
+    """
+    player_ids = set()
+    applicant_ids = set()
+    for row in rows:
+        if row.get('discord_id'):
+            applicant_ids.add(str(row['discord_id']))
+        if row.get('pair1'):
+            player_ids.add(int(row['pair1']))
+        members = row.get('pair2')
+        if isinstance(members, str):
+            try:
+                members = json.loads(members)
+            except ValueError:
+                members = None
+        for mid in members or []:
+            if mid:
+                player_ids.add(int(mid))
+    return {'player_ids': sorted(player_ids), 'applicant_discord_ids': sorted(applicant_ids)}
+
+
+@router.get("/registrations/ward/{ward_id}/applicants")
+async def get_ward_applicants(ward_id: int):
+    """その区が主催する大会に申し込んだ選手（申込者・ペア・団体メンバー）
+
+    大会申込管理者が、担当区の大会の申込者を登録選手一覧で見るために使う。
+    """
+    try:
+        async with db.pool.acquire() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT r.discord_id AS discord_id, r.pair1 AS pair1, r.pair2 AS pair2 "
+                    "FROM tournament_registration r "
+                    "JOIN tournament_mst t ON t.tournament_id = r.tournament_id "
+                    "WHERE t.registrated_ward = %s",
+                    (ward_id,),
+                )
+                cols = [d[0] for d in cur.description]
+                rows = [dict(zip(cols, r)) for r in await cur.fetchall()]
+        return _collect_ward_applicants(rows)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/registrations/tournament/{tournament_id}")

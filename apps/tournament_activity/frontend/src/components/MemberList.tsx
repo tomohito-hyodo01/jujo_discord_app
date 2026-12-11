@@ -18,6 +18,7 @@ export default function MemberList({ discordId, isAdmin }: MemberListProps) {
   const [editMemberLevel, setEditMemberLevel] = useState<number>(2)
   const [editManagedWard, setEditManagedWard] = useState<number | null>(null)
   const [editPracticeAdmin, setEditPracticeAdmin] = useState<number>(0)
+  const [editViewAll, setEditViewAll] = useState<number>(0)
   const [saving, setSaving] = useState(false)
   const [saveMessage, setSaveMessage] = useState('')
   const [wards, setWards] = useState<any[]>([])
@@ -60,10 +61,39 @@ export default function MemberList({ discordId, isAdmin }: MemberListProps) {
     load()
   }, [])
 
+  // 大会申込管理者（admin_role=1）は、担当区の大会に申し込んだ選手も見られる（編集はできない）
+  const me = players.find(p => p.discord_id === discordId)
+  const managedWardId: number | null = !isAdmin && me?.admin_role === 1 ? (me?.managed_ward_id ?? null) : null
+  const [wardApplicants, setWardApplicants] = useState<{ playerIds: Set<number>; discordIds: Set<string> }>(
+    { playerIds: new Set(), discordIds: new Set() })
+
+  useEffect(() => {
+    if (managedWardId == null) return
+    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+    fetch(`${apiUrl}/api/registrations/ward/${managedWardId}/applicants`)
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data) setWardApplicants({
+          playerIds: new Set<number>(data.player_ids || []),
+          discordIds: new Set<string>(data.applicant_discord_ids || []),
+        })
+      })
+      .catch(() => { /* 取れなくても自分が登録した選手は見える */ })
+  }, [managedWardId])
+
+  // 「全選手の閲覧: 見るだけ可」の人は、全選手を見られる（編集はできない）
+  const canViewAll = isAdmin || me?.view_all_players === 1
+
+  const isWardApplicant = (p: any) =>
+    wardApplicants.playerIds.has(p.player_id) || (!!p.discord_id && wardApplicants.discordIds.has(String(p.discord_id)))
+
+  // 編集・削除できるのは管理者か、その選手を登録した本人だけ
+  const canEditSelected = isAdmin || (!!selectedPlayer && selectedPlayer.created_by === discordId)
+
   const filtered = useMemo(() => {
     const list = players.filter(p => {
-      // 管理者以外は、自分が登録した選手のみ
-      if (!isAdmin && p.created_by !== discordId) return false
+      // 管理者以外は、自分が登録した選手と担当区の大会の申込者のみ
+      if (!canViewAll && p.created_by !== discordId && !isWardApplicant(p)) return false
       if (search && !p.player_name?.includes(search)) return false
       if (filterSex !== '' && p.sex !== parseInt(filterSex)) return false
       return true
@@ -86,7 +116,8 @@ export default function MemberList({ discordId, isAdmin }: MemberListProps) {
     })
 
     return list
-  }, [players, search, filterSex, sortKey, sortAsc, isAdmin, discordId])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [players, search, filterSex, sortKey, sortAsc, isAdmin, discordId, wardApplicants])
 
   const handleSort = (key: string) => {
     if (sortKey === key) {
@@ -189,7 +220,7 @@ export default function MemberList({ discordId, isAdmin }: MemberListProps) {
     backgroundColor: '#0c1220', color: '#e2e8f0', fontSize: '13px', width: '100%',
   }
 
-  const editableRow = (label: string, field: string, displayValue: string, opts?: { type?: string }) => (
+  const editableRow = (label: string, field: string, displayValue: string, opts?: { type?: string }) => !canEditSelected ? detailRow(label, displayValue) : (
     <div style={{
       display: 'flex', alignItems: 'center',
       padding: '10px 0', borderBottom: '1px solid #1e293b', fontSize: '14px',
@@ -397,7 +428,7 @@ export default function MemberList({ discordId, isAdmin }: MemberListProps) {
             {filtered.map(p => (
               <tr
                 key={p.player_id}
-                onClick={() => { setSelectedPlayer(p); setEditAdminRole(p.admin_role ?? 2); setEditMemberLevel(p.member_level ?? 2); setEditManagedWard(p.managed_ward_id ?? null); setEditPracticeAdmin(p.practice_admin ?? 0); setSaveMessage(''); setEditWardFlags({ tokyo_flg: !!p.tokyo_flg, edogawa_flg: !!p.edogawa_flg, koto_flg: !!p.koto_flg, chuo_flg: !!p.chuo_flg, sumida_flg: !!p.sumida_flg, arakawa_flg: !!p.arakawa_flg, adachi_flg: !!p.adachi_flg, itabashi_flg: !!p.itabashi_flg }); setWardSaveMessage(''); setEditQuals({ skill_grade: p.skill_grade || '', skill_grade_date: p.skill_grade_date ? p.skill_grade_date.split('T')[0] : '', referee_qualification: p.referee_qualification || '', referee_date: p.referee_date ? p.referee_date.split('T')[0] : '', referee_expiry: p.referee_expiry || '' }); setQualsMessage(''); setRestrictionMessage('') }}
+                onClick={() => { setSelectedPlayer(p); setEditAdminRole(p.admin_role ?? 2); setEditMemberLevel(p.member_level ?? 2); setEditManagedWard(p.managed_ward_id ?? null); setEditPracticeAdmin(p.practice_admin ?? 0); setEditViewAll(p.view_all_players ?? 0);setSaveMessage(''); setEditWardFlags({ tokyo_flg: !!p.tokyo_flg, edogawa_flg: !!p.edogawa_flg, koto_flg: !!p.koto_flg, chuo_flg: !!p.chuo_flg, sumida_flg: !!p.sumida_flg, arakawa_flg: !!p.arakawa_flg, adachi_flg: !!p.adachi_flg, itabashi_flg: !!p.itabashi_flg }); setWardSaveMessage(''); setEditQuals({ skill_grade: p.skill_grade || '', skill_grade_date: p.skill_grade_date ? p.skill_grade_date.split('T')[0] : '', referee_qualification: p.referee_qualification || '', referee_date: p.referee_date ? p.referee_date.split('T')[0] : '', referee_expiry: p.referee_expiry || '' }); setQualsMessage(''); setRestrictionMessage('') }}
                 style={{ cursor: 'pointer' }}
                 onMouseEnter={e => (e.currentTarget.style.backgroundColor = '#111b2e')}
                 onMouseLeave={e => (e.currentTarget.style.backgroundColor = '')}
@@ -428,7 +459,7 @@ export default function MemberList({ discordId, isAdmin }: MemberListProps) {
         {filtered.map(p => (
           <div
             key={p.player_id}
-            onClick={() => { setSelectedPlayer(p); setEditAdminRole(p.admin_role ?? 2); setEditMemberLevel(p.member_level ?? 2); setEditManagedWard(p.managed_ward_id ?? null); setEditPracticeAdmin(p.practice_admin ?? 0); setSaveMessage(''); setEditWardFlags({ tokyo_flg: !!p.tokyo_flg, edogawa_flg: !!p.edogawa_flg, koto_flg: !!p.koto_flg, chuo_flg: !!p.chuo_flg, sumida_flg: !!p.sumida_flg, arakawa_flg: !!p.arakawa_flg, adachi_flg: !!p.adachi_flg, itabashi_flg: !!p.itabashi_flg }); setWardSaveMessage(''); setEditQuals({ skill_grade: p.skill_grade || '', skill_grade_date: p.skill_grade_date ? p.skill_grade_date.split('T')[0] : '', referee_qualification: p.referee_qualification || '', referee_date: p.referee_date ? p.referee_date.split('T')[0] : '', referee_expiry: p.referee_expiry || '' }); setQualsMessage(''); setRestrictionMessage('') }}
+            onClick={() => { setSelectedPlayer(p); setEditAdminRole(p.admin_role ?? 2); setEditMemberLevel(p.member_level ?? 2); setEditManagedWard(p.managed_ward_id ?? null); setEditPracticeAdmin(p.practice_admin ?? 0); setEditViewAll(p.view_all_players ?? 0);setSaveMessage(''); setEditWardFlags({ tokyo_flg: !!p.tokyo_flg, edogawa_flg: !!p.edogawa_flg, koto_flg: !!p.koto_flg, chuo_flg: !!p.chuo_flg, sumida_flg: !!p.sumida_flg, arakawa_flg: !!p.arakawa_flg, adachi_flg: !!p.adachi_flg, itabashi_flg: !!p.itabashi_flg }); setWardSaveMessage(''); setEditQuals({ skill_grade: p.skill_grade || '', skill_grade_date: p.skill_grade_date ? p.skill_grade_date.split('T')[0] : '', referee_qualification: p.referee_qualification || '', referee_date: p.referee_date ? p.referee_date.split('T')[0] : '', referee_expiry: p.referee_expiry || '' }); setQualsMessage(''); setRestrictionMessage('') }}
             style={{
               padding: '14px 16px', backgroundColor: '#0c1220',
               borderRadius: '10px', border: '1px solid #1e293b', cursor: 'pointer',
@@ -560,8 +591,16 @@ export default function MemberList({ discordId, isAdmin }: MemberListProps) {
                     <option value={1}>練習管理者</option>
                   </select>
                 </div>
+                <div style={{ flex: 1, minWidth: '140px' }}>
+                  <label style={{ display: 'block', fontSize: '12px', color: '#64748b', marginBottom: '4px' }}>全選手の閲覧</label>
+                  <select value={editViewAll} onChange={e => setEditViewAll(parseInt(e.target.value))}
+                    style={{ width: '100%', padding: '6px 8px', backgroundColor: '#0c1220', border: '1px solid #1e293b', borderRadius: '6px', color: '#e2e8f0', fontSize: '13px' }}>
+                    <option value={0}>なし</option>
+                    <option value={1}>見るだけ可</option>
+                  </select>
+                </div>
               </div>
-              {(editAdminRole !== (selectedPlayer.admin_role ?? 2) || editMemberLevel !== (selectedPlayer.member_level ?? 2) || editManagedWard !== (selectedPlayer.managed_ward_id ?? null) || editPracticeAdmin !== (selectedPlayer.practice_admin ?? 0)) && (
+              {(editAdminRole !== (selectedPlayer.admin_role ?? 2) || editMemberLevel !== (selectedPlayer.member_level ?? 2) || editManagedWard !== (selectedPlayer.managed_ward_id ?? null) || editPracticeAdmin !== (selectedPlayer.practice_admin ?? 0) || editViewAll !== (selectedPlayer.view_all_players ?? 0)) && (
                 <div style={{ padding: '8px 0' }}>
                   <button
                     onClick={async () => {
@@ -569,13 +608,13 @@ export default function MemberList({ discordId, isAdmin }: MemberListProps) {
                       try {
                         const res = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000'}/api/players/${selectedPlayer.player_id}/permissions`, {
                           method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ admin_role: editAdminRole, member_level: editMemberLevel, managed_ward_id: editManagedWard, practice_admin: editPracticeAdmin }),
+                          body: JSON.stringify({ admin_role: editAdminRole, member_level: editMemberLevel, managed_ward_id: editManagedWard, practice_admin: editPracticeAdmin, view_all_players: editViewAll }),
                         })
                         if (res.ok) {
                           setSaveMessage('権限を更新しました')
                           setPlayers(prev => prev.map(p => p.player_id === selectedPlayer.player_id
-                            ? { ...p, admin_role: editAdminRole, member_level: editMemberLevel, managed_ward_id: editManagedWard, practice_admin: editPracticeAdmin } : p))
-                          setSelectedPlayer({ ...selectedPlayer, admin_role: editAdminRole, member_level: editMemberLevel, managed_ward_id: editManagedWard, practice_admin: editPracticeAdmin })
+                            ? { ...p, admin_role: editAdminRole, member_level: editMemberLevel, managed_ward_id: editManagedWard, practice_admin: editPracticeAdmin, view_all_players: editViewAll } : p))
+                          setSelectedPlayer({ ...selectedPlayer, admin_role: editAdminRole, member_level: editMemberLevel, managed_ward_id: editManagedWard, practice_admin: editPracticeAdmin, view_all_players: editViewAll })
                         } else {
                           setSaveMessage('更新に失敗しました')
                         }
