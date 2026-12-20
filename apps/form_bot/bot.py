@@ -27,6 +27,8 @@ BOT_TOKEN = os.getenv('DISCORD_BOT_TOKEN')
 intents = discord.Intents.default()
 intents.message_content = True
 intents.guilds = True
+# 参加とロール変更の検知に必要。Developer Portal の Server Members Intent がオフだと起動できない
+intents.members = True
 
 bot = commands.Bot(command_prefix='!', intents=intents)
 
@@ -50,6 +52,12 @@ async def load_cogs():
         print('✅ excel_generation Cogを読み込みました')
     except Exception as e:
         print(f'❌ excel_generation Cog読み込みエラー: {e}')
+
+    try:
+        await bot.load_extension('cogs.member_onboarding')
+        print('✅ member_onboarding Cogを読み込みました')
+    except Exception as e:
+        print(f'❌ member_onboarding Cog読み込みエラー: {e}')
 
 
 @bot.event
