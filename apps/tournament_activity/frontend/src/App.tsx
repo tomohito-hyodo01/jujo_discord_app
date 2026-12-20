@@ -4,7 +4,9 @@ import AuthCallback from './components/AuthCallback'
 import Portal from './components/Portal'
 import GameHub from './components/GameHub'
 import GuestPlayerRegistration from './components/GuestPlayerRegistration'
+import ManualPage from './components/ManualPage'
 import { isGuestRegisterPath } from './utils/guestRegister'
+import { isManualPath } from './utils/manual'
 import type { UserPermissionInfo } from './utils/permissions'
 import { getProfileIssues } from './utils/playerValidation'
 
@@ -51,6 +53,10 @@ function App() {
   // Discordログインを要求しないよう、認証処理より先に判定する。
   if (isGuestRegisterPath(window.location.pathname)) {
     return <GuestPlayerRegistration />
+  }
+  // ログイン不要の使い方ページ
+  if (isManualPath(window.location.pathname)) {
+    return <ManualPage />
   }
   const authCode = urlParams.get('code')
   const sessionId = urlParams.get('session')
