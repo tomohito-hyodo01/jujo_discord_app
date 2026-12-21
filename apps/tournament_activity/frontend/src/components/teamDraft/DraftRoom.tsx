@@ -63,6 +63,16 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
         </div>
       )}
 
+      {me && draft.leaders.includes(me.id) && (
+        (draft.phase === 'leader_lottery' && now >= lotteryEndsAt(draft)) || draft.phase === 'order_roulette'
+      ) && (
+        // 抽選の演出が終わってから知らせる（先に出すと結果が見えてしまう）
+        <div className="td-welcome td-leader-notice td-pop-in" style={{ ['--team' as string]: teamColor(draft, me.id) }}>
+          <div className="td-welcome-title">👑 あなたはリーダーに選ばれました！</div>
+          <p className="td-hint">指名順が決まってドラフトが始まると、自分の番に「ドラフト指名へ進む」が出ます。この画面を開いたままお待ちください。</p>
+        </div>
+      )}
+
       <main>
         {draft.phase === 'lobby' && (
           <Lobby draft={draft} isHost={isHost} me={me} myName={myName ?? null} act={act} tokens={tokens} onSeat={saveSeat} />

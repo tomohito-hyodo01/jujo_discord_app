@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   type DraftPick, type DraftState, PICK_REVEAL_MS, availableIds, currentLeader, nameMap, teamColor, totalPicks, totalRounds,
 } from '../../utils/teamDraft'
@@ -18,35 +18,46 @@ interface Props {
  */
 export default function DraftBoard({ draft, now, me, isHost, onPick }: Props) {
   const names = useMemo(() => nameMap(draft), [draft])
-  const [selected, setSelected] = useState<string | null>(null)
-  const [sending, setSending] = useState(false)
-  const [error, setError] = useState('')
+  // 指名画面を開いているか。'mine' は自分の番、'proxy' は進行役の代理指名
+  const [pickMode, setPickMode] = useState<'mine' | 'proxy' | null>(null)
 
-  const T = draft.team_count
   const latest = draft.picks[draft.picks.length - 1]
   const revealing = !!latest && now - latest.at < PICK_REVEAL_MS
   const leader = currentLeader(draft)
   const myTurn = !!leader && me === leader
-  const canPick = draft.phase === 'drafting' && !!leader && (myTurn || isHost) && !revealing
+  const ready = draft.phase === 'drafting' && !!leader && !revealing
   const pickNo = draft.picks.length
-  const round = Math.floor(pickNo / T) + 1
+  const round = Math.floor(pickNo / draft.team_count) + 1
   const available = availableIds(draft)
   // 発表中は最新の指名を盤に出さない（発表の前に名前が見えないように）
   const visiblePicks = revealing ? draft.picks.slice(0, -1) : draft.picks
+  const isLeader = !!me && draft.order.includes(me)
 
-  const submit = async () => {
-    if (!selected) return
-    setSending(true)
-    setError('')
-    const err = await onPick(selected, pickNo)
-    setSending(false)
-    if (err) setError(err)
-    else setSelected(null)
-  }
+  // 指名が入ったら（自分の指名でも、ほかの端末や取り消しでも）指名画面を閉じる
+  useEffect(() => { setPickMode(null) }, [pickNo])
 
   return (
     <div className="td-draft">
       {latest && revealing && <PickReveal draft={draft} pick={latest} now={now} names={names} index={draft.picks.length} />}
+
+      {pickMode && ready && (
+        <PickScreen
+          draft={draft}
+          names={names}
+          leader={leader!}
+          round={round}
+          proxy={pickMode === 'proxy'}
+          available={available}
+          onClose={() => setPickMode(null)}
+          onPick={player => onPick(player, pickNo)}
+        />
+      )}
+
+      {isLeader && draft.phase === 'drafting' && (
+        <div className="td-leader-badge" style={{ ['--team' as string]: teamColor(draft, me!) }}>
+          👑 あなたはリーダーです（{names.get(me!)} チーム・指名順 {draft.order.indexOf(me!) + 1}番）
+        </div>
+      )}
 
       <div className="td-turn-banner" style={leader ? { ['--team' as string]: teamColor(draft, leader) } : undefined}>
         {draft.phase === 'done' ? (
@@ -55,7 +66,16 @@ export default function DraftBoard({ draft, now, me, isHost, onPick }: Props) {
           <>
             <div className="td-turn-round">第{round}巡 / 全{totalRounds(draft)}巡　（{pickNo + 1} / {totalPicks(draft)}人目）</div>
             {myTurn ? (
-              <div className="td-turn-main td-glow-text">あなたの番です！ 指名する選手を選んでください</div>
+              <>
+                <div className="td-turn-main td-glow-text">あなたの番です！</div>
+                <button
+                  className="td-btn td-btn-primary td-btn-big td-go-pick"
+                  disabled={!ready}
+                  onClick={() => setPickMode('mine')}
+                >
+                  {ready ? 'ドラフト指名へ進む ▶' : '発表が終わるまでお待ちください…'}
+                </button>
+              </>
             ) : (
               <div className="td-turn-waiting">
                 <Spinner size={30} color={teamColor(draft, leader)} />
@@ -66,34 +86,10 @@ export default function DraftBoard({ draft, now, me, isHost, onPick }: Props) {
         ) : null}
       </div>
 
-      {canPick && (
-        <div className="td-pick-panel td-pop-in">
-          <div className="td-pick-head">
-            {myTurn ? '指名する選手をタップ' : `進行役として ${names.get(leader!)} さんの代わりに指名`}
-          </div>
-          <div className="td-pick-grid">
-            {available.map(id => (
-              <button
-                key={id}
-                className={`td-pick-btn ${selected === id ? 'td-pick-selected' : ''}`}
-                onClick={() => { setSelected(id); setError('') }}
-              >
-                {names.get(id)}
-              </button>
-            ))}
-          </div>
-          {selected && (
-            <div className="td-pick-confirm">
-              <span><b>{names.get(selected)}</b> さんを指名しますか？</span>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button className="td-btn td-btn-ghost" onClick={() => setSelected(null)} disabled={sending}>やめる</button>
-                <button className="td-btn td-btn-primary" onClick={submit} disabled={sending}>
-                  {sending ? '送信中…' : '指名する'}
-                </button>
-              </div>
-            </div>
-          )}
-          {error && <div className="td-error">{error}</div>}
+      {isHost && !myTurn && ready && (
+        <div className="td-proxy">
+          <span className="td-hint">{names.get(leader!)} さんが端末を持っていないときは、進行役が代わりに指名できます。</span>
+          <button className="td-btn td-btn-ghost" onClick={() => setPickMode('proxy')}>代わりに指名する</button>
         </div>
       )}
 
@@ -108,6 +104,76 @@ export default function DraftBoard({ draft, now, me, isHost, onPick }: Props) {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+/** 指名画面（全画面）。番のリーダーの端末、または進行役の代理指名で開く */
+function PickScreen({ draft, names, leader, round, proxy, available, onClose, onPick }: {
+  draft: DraftState
+  names: Map<string, string>
+  leader: string
+  round: number
+  proxy: boolean
+  available: string[]
+  onClose: () => void
+  onPick: (player: string) => Promise<string | null>
+}) {
+  const [selected, setSelected] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const color = teamColor(draft, leader)
+  const members = draft.picks.filter(p => p.leader === leader).map(p => names.get(p.player))
+
+  const submit = async () => {
+    if (!selected) return
+    setSending(true)
+    setError('')
+    const err = await onPick(selected)
+    setSending(false)
+    if (err) setError(err)
+  }
+
+  return (
+    <div className="td-pick-screen" style={{ ['--team' as string]: color }}>
+      <div className="td-pick-screen-inner">
+        <div className="td-pick-screen-head">
+          <button className="td-btn td-btn-ghost" onClick={onClose} disabled={sending}>◀ 戻る</button>
+          <div>
+            <div className="td-pick-screen-round">第{round}巡 の指名</div>
+            <div className="td-pick-screen-team">
+              {proxy ? `${names.get(leader)} さんの代わりに指名` : `${names.get(leader)} チーム`}
+            </div>
+          </div>
+        </div>
+        <div className="td-pick-screen-members">
+          いまのメンバー: 👑 {names.get(leader)}{members.length > 0 && `、${members.join('、')}`}
+        </div>
+        <div className="td-pick-head">指名する選手をタップしてください（{available.length}人）</div>
+        <div className="td-pick-grid">
+          {available.map(id => (
+            <button
+              key={id}
+              className={`td-pick-btn ${selected === id ? 'td-pick-selected' : ''}`}
+              onClick={() => { setSelected(id); setError('') }}
+            >
+              {names.get(id)}
+            </button>
+          ))}
+        </div>
+        {selected && (
+          <div className="td-pick-confirm">
+            <span><b>{names.get(selected)}</b> さんを指名しますか？</span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="td-btn td-btn-ghost" onClick={() => setSelected(null)} disabled={sending}>やめる</button>
+              <button className="td-btn td-btn-primary" onClick={submit} disabled={sending}>
+                {sending ? '送信中…' : '指名する'}
+              </button>
+            </div>
+          </div>
+        )}
+        {error && <div className="td-error">{error}</div>}
+      </div>
     </div>
   )
 }
