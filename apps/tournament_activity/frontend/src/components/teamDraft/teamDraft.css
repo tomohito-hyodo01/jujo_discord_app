@@ -743,3 +743,27 @@
 }
 .td-mini-ok { background: #facc15; color: #111827; border-color: #facc15; font-weight: 700; }
 .td-name-error { width: 100%; font-size: 12px; margin: 0; }
+
+/* 写真のトリミング */
+.td-crop-overlay {
+  position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center;
+  background: rgba(2, 6, 23, 0.82); padding: 16px;
+}
+.td-crop-box {
+  display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 18px;
+  border-radius: 16px; background: #0f172a; border: 1px solid #334155; max-width: 100%;
+}
+.td-crop-title { font-weight: 800; color: #fde68a; }
+.td-crop-view {
+  position: relative; overflow: hidden; border-radius: 12px; background: #020617;
+  touch-action: none; cursor: grab; user-select: none;
+}
+.td-crop-view:active { cursor: grabbing; }
+.td-crop-view img { position: absolute; left: 0; top: 0; max-width: none; pointer-events: none; }
+.td-crop-mask {
+  position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  box-shadow: 0 0 0 999px rgba(2, 6, 23, 0.6); outline: 2px solid rgba(255, 255, 255, 0.85); outline-offset: -2px;
+}
+.td-crop-zoom { display: flex; align-items: center; gap: 8px; width: 100%; color: #94a3b8; }
+.td-crop-zoom input { flex: 1; }
+.td-crop-actions { display: flex; gap: 10px; }
