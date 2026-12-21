@@ -69,6 +69,8 @@ export interface DraftState {
   pairs?: string[][]
   /** ペアを組んだ時刻。ここからシャッフルの演出が流れる */
   pairing_at?: number | null
+  /** 進行役が事前に決めておくペア。2人とも最後まで残っていれば（余ったら）ペアにする */
+  preset_pairs?: string[][]
   draft_started_at: number | null
   done_at: number | null
 }

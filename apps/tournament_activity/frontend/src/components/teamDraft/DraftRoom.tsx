@@ -248,6 +248,60 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat, uploadPhoto }: 
 }
 
 /** 進行役の受付一覧。リーダー候補の付け外し、外す、代わりに追加 */
+/** 余ったらペアにする組を、進行役が事前に決めておく（参加者の画面には出さない） */
+function PresetPairs({ draft, run, busy }: {
+  draft: DraftState
+  run: (key: string, body: Record<string, unknown>) => Promise<void>
+  busy: string | null
+}) {
+  const [first, setFirst] = useState<string | null>(null)
+  const presets = draft.preset_pairs ?? []
+  const inPair = new Set(presets.flat())
+  const name = (pid: string) => draft.participants.find(p => p.id === pid)?.name ?? '?'
+  const free = draft.participants.filter(p => !inPair.has(p.id))
+
+  const tap = async (pid: string) => {
+    if (!first) { setFirst(pid); return }
+    if (first === pid) { setFirst(null); return }
+    const a = first
+    setFirst(null)
+    await run('preset', { action: 'add_preset_pair', player: a, player2: pid })
+  }
+
+  return (
+    <div className="td-preset">
+      <div className="td-pool-head">余ったらペアにする（事前に決めておく）</div>
+      <p className="td-hint">
+        2人を続けてタップすると登録します。2人とも3巡目まで指名されずに残っていれば、ランダムでペアを組むときにこの組み合わせになります。
+        片方が先に指名されたら、この組は無しになり、残った人はランダムに組まれます。参加者の画面には出ません。
+      </p>
+      {presets.length > 0 && (
+        <div className="td-preset-list">
+          {presets.map(([a, b]) => (
+            <span key={a + b} className="td-preset-pair">
+              {name(a)} ＆ {name(b)}
+              <button className="td-mini" disabled={busy === 'preset'} onClick={() => run('preset', { action: 'remove_preset_pair', player: a })} title="この組を消す">✕</button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="td-preset-pool">
+        {free.map(p => (
+          <button
+            key={p.id}
+            className={`td-preset-chip ${first === p.id ? 'td-preset-chip-on' : ''}`}
+            disabled={busy === 'preset'}
+            onClick={() => tap(p.id)}
+          >
+            {p.position === 'front' ? '前 ' : p.position === 'back' ? '後 ' : ''}{p.name}
+          </button>
+        ))}
+      </div>
+      {first && <div className="td-hint">「{name(first)}」と組む人をタップしてください（もう一度押すと取り消し）</div>}
+    </div>
+  )
+}
+
 function HostEntryList({ draft, act, tokens, uploadPhoto }: {
   uploadPhoto: UploadPhoto
   draft: DraftState
@@ -322,6 +376,7 @@ function HostEntryList({ draft, act, tokens, uploadPhoto }: {
         })}
       </div>
       {error && <div className="td-error">{error}</div>}
+      <PresetPairs draft={draft} run={run} busy={busy} />
       <div className="td-host-add">
         <div className="td-pool-head">スマホを持っていない人を代わりに追加</div>
         <NameInput

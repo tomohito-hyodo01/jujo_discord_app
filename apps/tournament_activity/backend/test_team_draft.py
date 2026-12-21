@@ -292,6 +292,35 @@ check('6チームとも5人', [len(t['members']) for t in L.teams_of(s)], [5, 5,
 s = L.apply_action(s, 'undo', is_host=True)
 check('確定後も取り消せる', (s['phase'], s['done_at']), ('drafting', None))
 
+print('事前に決めておくペア（余ったらペアにする）')
+s = join_all(L.new_state('', 2), 10)
+raises('進行役でなければ登録できない', lambda: L.apply_action(s, 'add_preset_pair', is_host=False, payload={'player': 'p3', 'player2': 'p5'}), status=403)
+s = L.apply_action(s, 'add_preset_pair', is_host=True, payload={'player': 'p3', 'player2': 'p5'})
+s = L.apply_action(s, 'add_preset_pair', is_host=True, payload={'player': 'p4', 'player2': 'p6'})
+s = L.apply_action(s, 'add_preset_pair', is_host=True, payload={'player': 'p8', 'player2': 'p7'})
+raises('同じ人を2つのペアには入れられない', lambda: L.apply_action(s, 'add_preset_pair', is_host=True, payload={'player': 'p3', 'player2': 'p9'}), status=409)
+raises('同じ人どうしはペアにできない', lambda: L.apply_action(s, 'add_preset_pair', is_host=True, payload={'player': 'p9', 'player2': 'p9'}))
+s = L.apply_action(s, 'remove_preset_pair', is_host=True, payload={'player': 'p6'})
+check('ペアを消せる', s['preset_pairs'], [['p3', 'p5'], ['p8', 'p7']])
+s = L.apply_action(s, 'add_preset_pair', is_host=True, payload={'player': 'p4', 'player2': 'p6'})
+s = L.apply_action(s, 'remove', is_host=True, payload={'player': 'p8'})
+check('参加者を外すと、その人のペアも消える', s['preset_pairs'], [['p3', 'p5'], ['p4', 'p6']])
+s = L.apply_action(s, 'add', is_host=True, payload={'name': '追加', 'position': 'back'})
+s = L.apply_action(s, 'add', is_host=True, payload={'name': '追加2', 'position': 'front'})
+# リーダーは p1, p2 にして、同時指名（2チーム×3巡）で p3 を取る → p3-p5 のペアは使われない
+s = {**s, 'leader_candidates': ['p1', 'p2']}
+s = to_draft(s, rng)
+o = s['order']
+s = bid_round(s, {o[0]: 'p3', o[1]: 'p9'})
+s = bid_round(s, {o[0]: 'p10', o[1]: 'p7'})
+s = bid_round(s, {o[0]: 'p11', o[1]: 'p12'})
+check('残り3人', sorted(L.available_ids(s)), ['p4', 'p5', 'p6'])
+s = L.apply_action(s, 'make_pairs', is_host=True, rng=random.Random(4))
+check('2人とも残ったペアはそのまま、片方が指名済みのペアは使わない', sorted(sorted(p) for p in s['pairs']), [['p4', 'p6'], ['p5']])
+raises('ペアを組んだあとは登録できない', lambda: L.apply_action(s, 'add_preset_pair', is_host=True, payload={'player': 'p5', 'player2': 'p4'}))
+s = L.apply_action(s, 'reset', is_host=True)
+check('最初からにしても、決めておいたペアは残る', s['preset_pairs'], [['p3', 'p5'], ['p4', 'p6']])
+
 print('前衛・後衛の数がそろわないとき')
 s = to_draft(join_all(L.new_state('', 2), 13, ['back'] * 3 + ['front'] * 10), rng)
 o = s['order']

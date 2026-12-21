@@ -719,3 +719,17 @@
 .td-entry-bottom { display: flex; align-items: center; gap: 6px; }
 .td-entry-bottom .td-position-small { margin: 0; flex-wrap: nowrap; flex-shrink: 0; }
 .td-entry-bottom > * { flex-shrink: 0; }
+
+/* 余ったらペアにする（進行役が事前に決めておく） */
+.td-preset { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: #0f172a; border: 1px solid #1e293b; }
+.td-preset-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+.td-preset-pair {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 999px;
+  background: rgba(250, 204, 21, 0.12); border: 1px solid #facc15; color: #fde68a; font-size: 14px; font-weight: 700;
+}
+.td-preset-pool { display: flex; flex-wrap: wrap; gap: 6px; }
+.td-preset-chip {
+  border: 1px solid #334155; background: #111c33; color: #e2e8f0; border-radius: 999px;
+  padding: 5px 12px; font-size: 14px; cursor: pointer; font-family: inherit;
+}
+.td-preset-chip-on { background: #facc15; color: #111827; border-color: #facc15; font-weight: 800; }
