@@ -28,6 +28,8 @@ export interface R1Event {
   at: number
   bids: { leader: string; player: string }[]
   contests: { player: string; leaders: string[]; winner: string }[]
+  /** 進行役が押した時刻。1チームずつめくり（bids の数）、続いて重複のくじを1件ずつ回す */
+  steps?: number[]
 }
 
 export interface DraftState {
@@ -41,8 +43,12 @@ export interface DraftState {
   leader_candidates: string[]
   leaders: string[]
   leader_lottery_at: number | null
+  /** 進行役が「次を抽選」を押した時刻（1人目は開始時）。この時刻から1人分のスロットを回す */
+  lottery_steps?: number[]
   order: string[]
   order_roulette_at: number | null
+  /** 進行役がルーレットを回した時刻。回すのはチーム数-1回 */
+  roulette_steps?: number[]
   picks: DraftPick[]
   /** 1巡目で指名を済ませたリーダー（中身は一斉公開まで返ってこない） */
   bid_leaders: string[]
@@ -51,38 +57,59 @@ export interface DraftState {
   done_at: number | null
 }
 
-// リーダーのくじ引き: 1人あたり「回転 → 決定の見せ場」
+// リーダーのくじ引き: 1人分のスロットが回って止まるまで（次は進行役が押す）
 export const LOTTERY_SPIN_MS = 3400
-export const LOTTERY_STEP_MS = 5200
-// 順番のルーレット: 1回あたり「回転 → 止まった人を見せる」
+// 順番のルーレット: 1回分が回って止まるまで（次は進行役が押す）
 export const ROULETTE_SPIN_MS = 4200
-export const ROULETTE_STEP_MS = 5800
 // 指名の発表
 export const PICK_REVEAL_MS = 5200
-// 1巡目の一斉公開: 前置き → 1チームずつめくる → 重複ごとのくじ → まとめ
-export const R1_INTRO_MS = 2000
-export const R1_CARD_STEP_MS = 700
-export const R1_CONTEST_MS = 6000
+// 1巡目の一斉公開: 進行役が押すたびに1チームめくる → 重複のくじを1件ずつ回す → まとめ
+export const R1_CARD_MS = 900
+export const R1_CONTEST_SPIN_FROM = 1200
+export const R1_CONTEST_SPIN_MS = 3200
 export const R1_SUMMARY_MS = 3200
 
-export function r1CardsDoneAt(e: R1Event): number {
-  return e.at + R1_INTRO_MS + e.bids.length * R1_CARD_STEP_MS + 1200
+export function r1StepCount(e: R1Event): number {
+  return e.bids.length + e.contests.length
 }
 
+/** 直前に押した1つ分の演出が終わる時刻（ここから次を押せる） */
+export function r1StepReadyAt(e: R1Event): number {
+  const steps = e.steps ?? []
+  if (steps.length === 0) return e.at
+  const last = steps[steps.length - 1]
+  return last + (steps.length <= e.bids.length ? R1_CARD_MS : R1_CONTEST_SPIN_FROM + R1_CONTEST_SPIN_MS)
+}
+
+// 最後が重複のくじだったときは、当たったチームを見せてからまとめに進む
+export const R1_WINNER_HOLD_MS = 2200
+
+/** めくり終わって、まとめを出す時刻。めくり終わるまでは Infinity */
+export function r1SummaryAt(e: R1Event): number {
+  if ((e.steps ?? []).length < r1StepCount(e)) return Infinity
+  return r1StepReadyAt(e) + (e.contests.length > 0 ? R1_WINNER_HOLD_MS : 0)
+}
+
+/** 一斉公開の画面を閉じる時刻。めくり終わるまでは閉じない */
 export function r1EventEndsAt(e: R1Event): number {
-  return r1CardsDoneAt(e) + e.contests.length * R1_CONTEST_MS + R1_SUMMARY_MS
+  return r1SummaryAt(e) + R1_SUMMARY_MS
 }
 
 // チーム発表: 1チームずつ出す間隔
 export const ANNOUNCE_STEP_MS = 2200
 
+/** リーダー抽選が最後の1人まで止まる時刻。進行役がまだ全員分を回していなければ Infinity */
 export function lotteryEndsAt(s: DraftState): number {
-  return (s.leader_lottery_at ?? 0) + s.team_count * LOTTERY_STEP_MS
+  const steps = s.lottery_steps ?? []
+  if (steps.length < s.team_count) return Infinity
+  return steps[steps.length - 1] + LOTTERY_SPIN_MS + 800
 }
 
 // 最後の1人は回さずに決まるので、回すのはチーム数-1回
 export function rouletteEndsAt(s: DraftState): number {
-  return (s.order_roulette_at ?? 0) + (s.team_count - 1) * ROULETTE_STEP_MS + 1600
+  const steps = s.roulette_steps ?? []
+  if (steps.length < s.team_count - 1) return Infinity
+  return steps[steps.length - 1] + ROULETTE_SPIN_MS + 1600
 }
 
 export function announceStartsAt(s: DraftState): number {

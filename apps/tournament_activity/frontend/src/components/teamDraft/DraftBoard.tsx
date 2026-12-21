@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  type DraftPick, type DraftState, type R1Event, PICK_REVEAL_MS, R1_CARD_STEP_MS, R1_CONTEST_MS, R1_INTRO_MS,
-  availableIds, clamp01, currentLeader, easeOutCubic, nameMap, pendingBidders, r1CardsDoneAt, r1EventEndsAt,
-  round1Done, slotCounts, teamColor, totalPicks, totalRounds,
+  type DraftPick, type DraftState, type R1Event, PICK_REVEAL_MS, R1_CONTEST_SPIN_FROM, R1_CONTEST_SPIN_MS,
+  availableIds, clamp01, currentLeader, easeOutCubic, nameMap, pendingBidders, r1EventEndsAt, r1StepCount,
+  r1StepReadyAt, r1SummaryAt, round1Done, slotCounts, teamColor, totalPicks, totalRounds,
 } from '../../utils/teamDraft'
-import { Confetti, Countdown, Spinner } from './effects'
+import { Confetti, HostStepButton, Spinner } from './effects'
 
 interface Props {
   draft: DraftState
@@ -14,6 +14,8 @@ interface Props {
   onPick: (playerId: string, pickIndex: number) => Promise<string | null>
   /** 1巡目の同時指名。leader は進行役が代わりに指名するときだけ渡す */
   onBid: (playerId: string, leader: string | null, attempt: number) => Promise<string | null>
+  /** 進行役の画面でだけ渡す。1巡目の一斉公開を1枚ずつめくる */
+  onHost?: (body: Record<string, unknown>) => Promise<string | null>
 }
 
 /**
@@ -23,7 +25,7 @@ interface Props {
  * 2巡目以降: 番のリーダーの端末にだけ「ドラフト指名へ進む」が出て、ほかの人には「選択中」のぐるぐるが出る。
  *        巡ごとに順番の向きが逆になる。指名が入ると全員の画面で発表の演出が流れる。
  */
-export default function DraftBoard({ draft, now, me, isHost, onPick, onBid }: Props) {
+export default function DraftBoard({ draft, now, me, isHost, onPick, onBid, onHost }: Props) {
   const names = useMemo(() => nameMap(draft), [draft])
   // 開いている指名画面。'mine' は自分の指名、'proxy' は進行役の代理指名
   const [pickMode, setPickMode] = useState<{ kind: 'mine' | 'proxy'; leader: string } | null>(null)
@@ -82,7 +84,7 @@ export default function DraftBoard({ draft, now, me, isHost, onPick, onBid }: Pr
 
   return (
     <div className="td-draft">
-      {lastEvent && r1Revealing && <Round1Reveal draft={draft} ev={lastEvent} now={now} names={names} />}
+      {lastEvent && r1Revealing && <Round1Reveal draft={draft} ev={lastEvent} now={now} names={names} onHost={onHost} />}
       {latest && seqRevealing && <PickReveal draft={draft} pick={latest} now={now} names={names} index={draft.picks.length} />}
 
       {pickMode && ready && (
@@ -191,50 +193,64 @@ export default function DraftBoard({ draft, now, me, isHost, onPick, onBid }: Pr
   )
 }
 
-/** 1巡目の一斉公開（全員の画面に同時に出る）。前置き → 1チームずつめくる → 重複ごとのくじ → まとめ */
-function Round1Reveal({ draft, ev, now, names }: {
-  draft: DraftState; ev: R1Event; now: number; names: Map<string, string>
+/**
+ * 1巡目の一斉公開（全員の画面に同時に出る）。進行役が押すたびに1チームずつめくり、
+ * めくり終わったら重複のくじを1件ずつ回す。最後にまとめを出して閉じる。
+ */
+function Round1Reveal({ draft, ev, now, names, onHost }: {
+  draft: DraftState
+  ev: R1Event
+  now: number
+  names: Map<string, string>
+  onHost?: (body: Record<string, unknown>) => Promise<string | null>
 }) {
-  const e = now - ev.at
-  if (e < 0) {
-    return (
-      <div className="td-reveal-overlay" style={{ ['--team' as string]: '#facc15' }}>
-        <div className="td-reveal-inner">
-          <div className="td-reveal-header td-slide-down">全員の指名がそろいました！</div>
-          <div className="td-reveal-kicker">まもなく一斉公開</div>
-        </div>
-        <Countdown msLeft={-e} />
-      </div>
-    )
-  }
-  const cardsDone = r1CardsDoneAt(ev) - ev.at
-  const end = r1EventEndsAt(ev) - ev.at
+  const steps = ev.steps ?? []
+  const n = ev.bids.length
+  const total = r1StepCount(ev)
+  const complete = steps.length >= total
+  const ready = now >= r1StepReadyAt(ev)
+  const at = (k: number) => (k < steps.length ? steps[k] : Infinity)
+  const cardsAllShown = steps.length >= n && now >= at(n - 1) + 600
   const dupPlayers = new Set(ev.contests.map(c => c.player))
-  const contestIdx = e < cardsDone ? -1 : Math.floor((e - cardsDone) / R1_CONTEST_MS)
-  const inContest = contestIdx >= 0 && contestIdx < ev.contests.length
-  const summary = contestIdx >= ev.contests.length
+  const settledAt = (c: number) => at(n + c) + R1_CONTEST_SPIN_FROM + R1_CONTEST_SPIN_MS
   // くじが済んだ重複で外れたリーダー
   const lostLeaders = new Set(
-    ev.contests.filter((_, i) => summary || i < contestIdx).flatMap(c => c.leaders.filter(l => l !== c.winner)),
+    ev.contests.filter((_, c) => now >= settledAt(c)).flatMap(c => c.leaders.filter(l => l !== c.winner)),
   )
+  // 見せるくじ: 回したものの最新。めくり終わってまだ回していなければ、次のくじを「抽選前」で見せる
+  const contestIdx = steps.length > n ? steps.length - n - 1 : cardsAllShown && ev.contests.length > 0 ? 0 : -1
+  const summary = now >= r1SummaryAt(ev)
   const losers = ev.contests.flatMap(c => c.leaders.filter(l => l !== c.winner))
-  const fade = e > end - 450 ? Math.max(0, (end - e) / 450) : 1
+  const end = r1EventEndsAt(ev)
+  const fade = Number.isFinite(end) && now > end - 450 ? Math.max(0, (end - now) / 450) : 1
+
+  // めくり終わったあとは次が無いので、ボタンも文言も出さない
+  const nextLabel = complete
+    ? ''
+    : steps.length < n
+      ? `🃏 ${names.get(ev.bids[steps.length].leader)} チームの指名をめくる（${steps.length + 1} / ${n}）`
+      : `🎲 重複の抽選をする：${names.get(ev.contests[steps.length - n].player)}`
 
   return (
     <div className="td-reveal-overlay td-r1-overlay" style={{ opacity: fade, ['--team' as string]: '#facc15' }}>
       <div className="td-reveal-inner td-r1-inner">
         <div className="td-reveal-header td-slide-down">第1巡　選択希望選手</div>
         <div className="td-reveal-kicker" style={{ marginTop: 6 }}>
-          {ev.attempt > 1 ? `${ev.attempt}回目の指名（外れ1位）` : '一斉公開'}
+          {ev.attempt > 1 ? `${ev.attempt}回目の指名（外れ1位）` : '全員の指名がそろいました'}
         </div>
+        {steps.length === 0 && <div className="td-r1-wait">進行役の合図で、1チームずつ公開します</div>}
         <div className="td-r1-grid">
           {ev.bids.map((b, i) => {
-            const shown = e >= R1_INTRO_MS + i * R1_CARD_STEP_MS
+            const shown = now >= at(i)
             const color = teamColor(draft, b.leader)
-            const dup = dupPlayers.has(b.player) && e >= cardsDone - 600
+            const dup = dupPlayers.has(b.player) && cardsAllShown
             const lost = lostLeaders.has(b.leader)
             return (
-              <div key={b.leader} className={`td-r1-card ${lost ? 'td-r1-lost' : ''}`} style={{ ['--team' as string]: color }}>
+              <div
+                key={b.leader}
+                className={`td-r1-card ${lost ? 'td-r1-lost' : ''} ${!shown && i === steps.length ? 'td-pulse' : ''}`}
+                style={{ ['--team' as string]: color }}
+              >
                 <div className="td-r1-team">{names.get(b.leader)} チーム</div>
                 {shown ? (
                   <div className="td-r1-player td-flip-in">{names.get(b.player)}</div>
@@ -248,12 +264,12 @@ function Round1Reveal({ draft, ev, now, names }: {
           })}
         </div>
 
-        {inContest && (
+        {contestIdx >= 0 && !summary && (
           <ContestLottery
             key={contestIdx}
             draft={draft}
             contest={ev.contests[contestIdx]}
-            elapsed={e - cardsDone - contestIdx * R1_CONTEST_MS}
+            elapsed={now - at(n + contestIdx)}
             names={names}
           />
         )}
@@ -275,6 +291,14 @@ function Round1Reveal({ draft, ev, now, names }: {
           </div>
         )}
       </div>
+
+      {onHost && !complete && (
+        <HostStepButton
+          label={nextLabel}
+          disabled={!ready}
+          onClick={() => onHost({ action: 'next_reveal', step: steps.length })}
+        />
+      )}
     </div>
   )
 }
@@ -285,8 +309,8 @@ function ContestLottery({ draft, contest, elapsed, names }: {
 }) {
   const n = contest.leaders.length
   const winIdx = contest.leaders.indexOf(contest.winner)
-  const SPIN_FROM = 1200
-  const SPIN_MS = 3200
+  const SPIN_FROM = R1_CONTEST_SPIN_FROM
+  const SPIN_MS = R1_CONTEST_SPIN_MS
   const steps = 4 * n + winIdx
   const p = easeOutCubic(clamp01((elapsed - SPIN_FROM) / SPIN_MS))
   const settled = elapsed >= SPIN_FROM + SPIN_MS
@@ -296,7 +320,9 @@ function ContestLottery({ draft, contest, elapsed, names }: {
     <div className="td-r1-contest td-pop-in">
       {settled && <Confetti burstKey={`contest-${contest.player}-${contest.winner}`} colors={[color, '#ffffff', '#fde047']} origin={0.5} />}
       <div className="td-r1-contest-title">重複！ <b>{names.get(contest.player)}</b> に {n}チームが競合</div>
-      <div className="td-reveal-kicker" style={{ marginTop: 4 }}>{settled ? '交渉権確定' : '抽選中…'}</div>
+      <div className="td-reveal-kicker" style={{ marginTop: 4 }}>
+        {settled ? '交渉権確定' : elapsed >= 0 ? '抽選中…' : '進行役の合図で抽選します'}
+      </div>
       <div className="td-r1-lots">
         {contest.leaders.map((l, i) => (
           <div

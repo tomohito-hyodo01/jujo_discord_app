@@ -469,6 +469,16 @@
 .td-r1-winner { margin-top: 14px; font-size: clamp(20px, 6vw, 30px); font-weight: 900; color: #fff; text-shadow: 0 0 16px var(--team), 0 0 34px var(--team); }
 .td-r1-summary { margin-top: 18px; }
 
+/* 進行役が演出を1人分ずつ進めるボタン（画面の下に固定。一斉公開の全画面より上） */
+.td-host-step {
+  position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 60;
+  display: flex; flex-direction: column; align-items: center; gap: 4px; width: min(560px, 94vw);
+}
+.td-host-step .td-btn { width: 100%; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.55); }
+.td-host-step-note { font-size: 11px; color: #94a3b8; text-shadow: 0 1px 2px #000; }
+.td-r1-wait { margin-top: 10px; font-size: 14px; color: #fde68a; }
+.td-r1-overlay { padding-bottom: 120px; }
+
 /* 指名の発表 */
 .td-reveal-overlay {
   position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;

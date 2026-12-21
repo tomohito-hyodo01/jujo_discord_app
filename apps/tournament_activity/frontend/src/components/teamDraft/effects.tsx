@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 interface Particle {
   x: number; y: number; vx: number; vy: number
@@ -115,6 +115,38 @@ export function Countdown({ msLeft }: { msLeft: number }) {
   return (
     <div className="td-countdown-wrap">
       <div key={n} className="td-countdown">{n}</div>
+    </div>
+  )
+}
+
+/**
+ * 進行役が演出を1人分ずつ進めるボタン。進行役の画面にだけ出し、画面の下に固定する
+ * （一斉公開の全画面の上にも出るよう、重なり順は演出より上）
+ */
+export function HostStepButton({ label, disabled, onClick }: {
+  label: string
+  disabled?: boolean
+  onClick: () => Promise<string | null>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  return (
+    <div className="td-host-step">
+      {error && <div className="td-error">{error}</div>}
+      <button
+        className="td-btn td-btn-primary td-btn-big"
+        disabled={disabled || busy}
+        onClick={async () => {
+          setBusy(true)
+          setError('')
+          const err = await onClick()
+          setBusy(false)
+          if (err) setError(err)
+        }}
+      >
+        {busy ? '送信中…' : label}
+      </button>
+      <div className="td-host-step-note">進行役の画面にだけ出ています</div>
     </div>
   )
 }

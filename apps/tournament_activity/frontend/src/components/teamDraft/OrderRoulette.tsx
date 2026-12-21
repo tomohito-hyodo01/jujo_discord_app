@@ -1,29 +1,38 @@
 import { useMemo } from 'react'
 import {
-  type DraftState, ROULETTE_SPIN_MS, ROULETTE_STEP_MS, clamp01, easeOutQuart, nameMap, rouletteEndsAt, seededRandom, teamColor,
+  type DraftState, ROULETTE_SPIN_MS, clamp01, easeOutQuart, nameMap, rouletteEndsAt, seededRandom, teamColor,
 } from '../../utils/teamDraft'
-import { Confetti, Countdown } from './effects'
+import { Confetti, Countdown, HostStepButton } from './effects'
 
 const SIZE = 320
 const R = SIZE / 2 - 8
 
 /**
- * 指名順のルーレット。1回まわすごとに1人の順番が決まり、その人は次の回の盤から外れる。
+ * 指名順のルーレット。進行役が押すたびに1回まわり、1人の順番が決まる。その人は次の回の盤から外れる。
  * 最後の1人は回さずに決まる。順番はサーバーで決まっていて、ここでは止まる位置を合わせるだけ。
+ * onHost は進行役の画面でだけ渡す（次を回す・ドラフトを始める）。
  */
-export default function OrderRoulette({ draft, now }: { draft: DraftState; now: number }) {
+export default function OrderRoulette({ draft, now, onHost }: {
+  draft: DraftState
+  now: number
+  onHost?: (body: Record<string, unknown>) => Promise<string | null>
+}) {
   const names = useMemo(() => nameMap(draft), [draft])
   const T = draft.team_count
   const spins = T - 1
-  const elapsed = now - (draft.order_roulette_at ?? now)
-  const step = Math.min(spins, Math.max(0, Math.floor(elapsed / ROULETTE_STEP_MS)))
-  const tau = elapsed - step * ROULETTE_STEP_MS
-  const allSpun = elapsed >= spins * ROULETTE_STEP_MS
+  const steps = draft.roulette_steps ?? []
+  const started = steps.length
+  const step = Math.max(0, started - 1)
+  const tau = started > 0 ? now - steps[step] : -Infinity
+  // カウントダウンは最初の1回だけ
+  const elapsed = started === 1 ? tau : 0
+  const landed = started > 0 && tau >= ROULETTE_SPIN_MS
+  const allSpun = started >= spins && landed
   const finished = now >= rouletteEndsAt(draft)
-  const decided = elapsed < 0 ? 0 : allSpun ? T : step + (tau >= ROULETTE_SPIN_MS ? 1 : 0)
+  const decided = started === 0 ? 0 : allSpun ? T : step + (landed ? 1 : 0)
 
   // 盤に並べる順はくじの順（指名順を先に見せないため）
-  const wheelStep = allSpun ? spins - 1 : step
+  const wheelStep = step
   const remaining = new Set(draft.order.slice(wheelStep))
   const sectors = draft.leaders.filter(id => remaining.has(id))
   const target = draft.order[wheelStep]
@@ -32,10 +41,9 @@ export default function OrderRoulette({ draft, now }: { draft: DraftState; now: 
   const jitter = (rand() - 0.5) * seg * 0.6
   const center = (sectors.indexOf(target) + 0.5) * seg + jitter
   const finalRot = 360 * 7 + ((360 - center) % 360 + 360) % 360
-  const rotation = elapsed < 0 ? 0 : allSpun ? finalRot : finalRot * easeOutQuart(clamp01(tau / ROULETTE_SPIN_MS))
-  const landed = elapsed >= 0 && (allSpun || tau >= ROULETTE_SPIN_MS)
+  const rotation = started === 0 ? 0 : finalRot * easeOutQuart(clamp01(tau / ROULETTE_SPIN_MS))
 
-  const burstKey = elapsed < 0 ? null : allSpun ? 'roulette-done' : landed ? `roulette-${step}` : null
+  const burstKey = allSpun ? 'roulette-done' : landed ? `roulette-${step}` : null
 
   return (
     <div className="td-stage">
@@ -110,9 +118,25 @@ export default function OrderRoulette({ draft, now }: { draft: DraftState; now: 
       {finished && (
         <div className="td-finish-banner td-pop-in">
           <div className="td-finish-main">指名順が決まりました！</div>
-          <div className="td-finish-sub">進行役がドラフトを始めると、1番のリーダーから指名します</div>
+          <div className="td-finish-sub">進行役がドラフトを始めると、1巡目は全リーダーが同時に指名します</div>
         </div>
       )}
+
+      {started === 0 && <p className="td-hint" style={{ textAlign: 'center' }}>進行役の合図でルーレットを回します</p>}
+
+      {onHost && (started < spins ? (
+        <HostStepButton
+          label={`🎡 ${started + 1}番目を決める（ルーレットを回す）`}
+          disabled={started > 0 && !landed}
+          onClick={() => onHost({ action: 'next_roulette', step: started })}
+        />
+      ) : (
+        <HostStepButton
+          label="📝 ドラフト開始"
+          disabled={!finished}
+          onClick={() => onHost({ action: 'start_draft' })}
+        />
+      ))}
     </div>
   )
 }

@@ -1,24 +1,33 @@
 import { useMemo } from 'react'
 import {
-  type DraftState, LOTTERY_SPIN_MS, LOTTERY_STEP_MS, clamp01, easeOutCubic, nameMap, seededRandom, teamColor,
+  type DraftState, LOTTERY_SPIN_MS, clamp01, easeOutCubic, nameMap, seededRandom, teamColor,
 } from '../../utils/teamDraft'
-import { Confetti, Countdown } from './effects'
+import { Confetti, Countdown, HostStepButton } from './effects'
 
 const ROW_H = 64
 const TICKS = 46
 
 /**
- * リーダーのくじ引き。結果はサーバーで決まっていて、ここでは開始時刻からの経過で
- * スロットを回し、1人ずつ止めて見せる。途中から開いた人も同じ場面から見られる。
+ * リーダーのくじ引き。結果はサーバーで決まっていて、進行役が押すたびに1人分のスロットを回して止める。
+ * 押した時刻からの経過で回すので、途中から開いた人も同じ場面から見られる。
+ * onHost は進行役の画面でだけ渡す（次の人を回す・ルーレットへ進む）。
  */
-export default function LeaderLottery({ draft, now }: { draft: DraftState; now: number }) {
+export default function LeaderLottery({ draft, now, onHost }: {
+  draft: DraftState
+  now: number
+  onHost?: (body: Record<string, unknown>) => Promise<string | null>
+}) {
   const names = useMemo(() => nameMap(draft), [draft])
   const T = draft.team_count
-  const elapsed = now - (draft.leader_lottery_at ?? now)
-  const step = Math.max(0, Math.floor(elapsed / LOTTERY_STEP_MS))
-  const tau = elapsed - step * LOTTERY_STEP_MS
-  const finished = step >= T
-  const revealed = elapsed < 0 ? 0 : finished ? T : step + (tau >= LOTTERY_SPIN_MS ? 1 : 0)
+  const steps = draft.lottery_steps ?? []
+  const started = steps.length
+  // いま回している（または止まって見せている）のは何人目か（0から）
+  const step = Math.max(0, started - 1)
+  const tau = started > 0 ? now - steps[step] : -Infinity
+  const landed = started > 0 && tau >= LOTTERY_SPIN_MS
+  const finished = started >= T && landed
+  const revealed = started === 0 ? 0 : step + (landed ? 1 : 0)
+  const elapsed = started === 1 ? tau : 0
 
   // スロットに流す名前の並び。全員の画面で同じになるよう、ドラフトIDと何人目かで決める。
   // だれがリーダー候補かは参加者に見せないので、候補だけでなく参加者全員の名前を流す
@@ -38,8 +47,8 @@ export default function LeaderLottery({ draft, now }: { draft: DraftState; now: 
     return seq.map(id => names.get(id) ?? '')
   }), [draft.id, draft.leaders, draft.participants, names])
 
-  const spinning = !finished && elapsed >= 0 && tau < LOTTERY_SPIN_MS
-  const burstKey = elapsed < 0 ? null : finished ? 'lottery-done' : tau >= LOTTERY_SPIN_MS ? `lottery-${step}` : null
+  const spinning = started > 0 && !landed
+  const burstKey = landed ? `lottery-${step}` : null
 
   return (
     <div className="td-stage">
@@ -58,7 +67,7 @@ export default function LeaderLottery({ draft, now }: { draft: DraftState; now: 
           return (
             <div
               key={shown ? `on-${i}` : `off-${i}`}
-              className={`td-leader-slot ${shown ? 'td-flip-in' : ''} ${!shown && i === step && !finished && elapsed >= 0 ? 'td-pulse' : ''}`}
+              className={`td-leader-slot ${shown ? 'td-flip-in' : ''} ${!shown && i === step && started > 0 ? 'td-pulse' : ''}`}
               style={shown ? { borderColor: color, boxShadow: `0 0 18px ${color}66` } : undefined}
             >
               <div className="td-slot-no" style={shown ? { color } : undefined}>{i + 1}</div>
@@ -70,7 +79,9 @@ export default function LeaderLottery({ draft, now }: { draft: DraftState; now: 
 
       {elapsed < 0 && <Countdown msLeft={-elapsed} />}
 
-      {!finished && elapsed >= 0 && (
+      {started === 0 && <p className="td-hint" style={{ textAlign: 'center' }}>進行役の合図で抽選を始めます</p>}
+
+      {started > 0 && !finished && (
         <div className="td-reel-area">
           <div className="td-reel-caption">{step + 1}人目のリーダーは…</div>
           {spinning ? (
@@ -92,6 +103,20 @@ export default function LeaderLottery({ draft, now }: { draft: DraftState; now: 
           <div className="td-finish-sub">次はドラフトの指名順をルーレットで決めます</div>
         </div>
       )}
+
+      {onHost && (started < T ? (
+        <HostStepButton
+          label={`🎲 ${started + 1}人目のリーダーを抽選する`}
+          disabled={started > 0 && !landed}
+          onClick={() => onHost({ action: 'next_lottery', step: started })}
+        />
+      ) : (
+        <HostStepButton
+          label="🎡 指名順ルーレットへ"
+          disabled={!finished}
+          onClick={() => onHost({ action: 'start_roulette' })}
+        />
+      ))}
     </div>
   )
 }

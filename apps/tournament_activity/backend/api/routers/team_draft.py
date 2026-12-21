@@ -93,6 +93,7 @@ class ActionBody(BaseModel):
     pick_index: Optional[int] = None
     leader: Optional[str] = None     # bid（進行役が代わりに指名するとき）
     attempt: Optional[int] = None    # bid（何回目の一斉公開に向けた指名か）
+    step: Optional[int] = None       # next_lottery / next_roulette / next_reveal（画面が見ていた段階）
     host_token: Optional[str] = None
     seat_token: Optional[str] = None
 
