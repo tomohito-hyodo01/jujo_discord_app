@@ -8,13 +8,15 @@
 進め方のロジックは api/team_draft_logic.py にある。
 
 進行役（作った人）だけが進められるよう、作成時に返す合言葉（host_token）を
-X-Host-Token ヘッダーで受け取る。ボディに入れると監査ログに残るため、ヘッダーにしている。
+X-Host-Token ヘッダーで受け取る。参加者には参加したときに合言葉（seat token）を返し、
+指名のときに X-Seat-Token で本人の端末か確かめる。
+どちらもボディに入れると監査ログに残るため、ヘッダーにしている。
 """
 
 import hmac
 import json
 import secrets
-from typing import List, Optional
+from typing import Optional
 
 import aiomysql
 from fastapi import APIRouter, Header, HTTPException
@@ -53,8 +55,8 @@ async def _ensure_table():
 
 
 def _public(draft_id: str, state: dict, version: int) -> dict:
-    """画面に返す形。合言葉は含めない"""
-    body = dict(state)
+    """画面に返す形。合言葉（seats）は含めない"""
+    body = {k: v for k, v in state.items() if k not in ('seats', 'next_pid')}
     body['id'] = draft_id
     body['version'] = version
     body['server_time'] = logic.now_ms()
@@ -77,20 +79,26 @@ async def _load(draft_id: str) -> Optional[dict]:
 class CreateBody(BaseModel):
     title: Optional[str] = None
     team_count: int = 6
-    participants: List[str]
-    leader_candidates: Optional[List[str]] = None
 
 
 class ActionBody(BaseModel):
     action: str
-    actor: Optional[str] = None
-    player: Optional[str] = None
+    name: Optional[str] = None       # join / add
+    player: Optional[str] = None     # pick / remove / set_candidate
+    on: Optional[bool] = None        # set_candidate
     pick_index: Optional[int] = None
-    # configure のとき
-    title: Optional[str] = None
+    title: Optional[str] = None      # configure
     team_count: Optional[int] = None
-    participants: Optional[List[str]] = None
-    leader_candidates: Optional[List[str]] = None
+
+
+def _seat_of(state: dict, seat_token: Optional[str]) -> Optional[str]:
+    """合言葉から、その端末が参加している参加者IDを探す"""
+    if not seat_token:
+        return None
+    for pid, token in (state.get('seats') or {}).items():
+        if hmac.compare_digest(str(token), seat_token):
+            return pid
+    return None
 
 
 @router.get("/team-draft/candidates")
@@ -136,10 +144,9 @@ async def get_recent():
 async def create_draft(body: CreateBody):
     await _ensure_table()
     try:
-        config = logic.build_config(body.title or '', body.team_count, body.participants, body.leader_candidates)
+        state = logic.new_state(body.title, body.team_count)
     except logic.DraftError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
-    state = logic.new_state(config)
     host_token = secrets.token_urlsafe(24)
     draft_id = None
     async with db.pool.acquire() as conn:
@@ -174,17 +181,26 @@ async def get_draft(draft_id: str, v: Optional[int] = None):
 
 
 @router.post("/team-draft/{draft_id}/action")
-async def post_action(draft_id: str, body: ActionBody, x_host_token: Optional[str] = Header(default=None)):
+async def post_action(
+    draft_id: str,
+    body: ActionBody,
+    x_host_token: Optional[str] = Header(default=None),
+    x_seat_token: Optional[str] = Header(default=None),
+):
     await _ensure_table()
     payload = body.model_dump(exclude_none=True) if hasattr(body, 'model_dump') else body.dict(exclude_none=True)
+    new_seat_token = secrets.token_urlsafe(24) if body.action == 'join' else None
+    if new_seat_token:
+        payload['token'] = new_seat_token
     # 同時に押されたときは版の一致で弾き、読み直してもう一度だけ試す
     for _ in range(3):
         row = await _load(draft_id)
         if not row:
             raise HTTPException(status_code=404, detail='ドラフトが見つかりません')
         is_host = bool(x_host_token) and hmac.compare_digest(x_host_token, row['host_token'])
+        seat = _seat_of(row['state'], x_seat_token)
         try:
-            new_state = logic.apply_action(row['state'], body.action, is_host=is_host, payload=payload)
+            new_state = logic.apply_action(row['state'], body.action, is_host=is_host, seat=seat, payload=payload)
         except logic.DraftError as e:
             raise HTTPException(status_code=e.status, detail=e.message)
         async with db.pool.acquire() as conn:
@@ -195,5 +211,10 @@ async def post_action(draft_id: str, body: ActionBody, x_host_token: Optional[st
                 )
                 updated = cur.rowcount
         if updated:
-            return _public(draft_id, new_state, row['version'] + 1)
+            result = _public(draft_id, new_state, row['version'] + 1)
+            if new_seat_token:
+                # 参加した本人にだけ、参加者IDと合言葉を返す
+                pid = next(k for k, v in new_state['seats'].items() if v == new_seat_token)
+                result['seat'] = {'id': pid, 'token': new_seat_token}
+            return result
     raise HTTPException(status_code=409, detail='ほかの操作と重なりました。もう一度お試しください')

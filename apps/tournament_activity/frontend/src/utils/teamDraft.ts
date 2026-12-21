@@ -124,12 +124,35 @@ export const easeOutCubic = (x: number) => 1 - Math.pow(1 - x, 3)
 export const easeOutQuart = (x: number) => 1 - Math.pow(1 - x, 4)
 export const clamp01 = (x: number) => Math.min(1, Math.max(0, x))
 
-// この端末を誰として使うか（指名の番の判定に使う）と、進行役の合言葉
-export const meKey = (id: string) => `team_draft_me_${id}`
+// この端末が参加した記録（参加者IDと合言葉）と、進行役の合言葉
+export const seatKey = (id: string) => `team_draft_seat_${id}`
 export const hostKey = (id: string) => `team_draft_host_${id}`
-export const SPECTATOR = '__spectator__'
 
+export interface Seat {
+  id: string
+  token: string
+}
+
+export function loadSeat(id: string): Seat | null {
+  try {
+    const raw = localStorage.getItem(seatKey(id))
+    const seat = raw ? JSON.parse(raw) : null
+    return seat && seat.id && seat.token ? seat : null
+  } catch {
+    return null
+  }
+}
+
+function basePath(location: { pathname: string }): string {
+  return location.pathname.includes('/preview/') ? '/preview' : ''
+}
+
+/** 参加者に配るURL */
 export function draftUrl(id: string, location: { origin: string; pathname: string } = window.location): string {
-  const base = location.pathname.includes('/preview/') ? '/preview' : ''
-  return `${location.origin}${base}${TEAM_DRAFT_PATH}?id=${id}`
+  return `${location.origin}${basePath(location)}${TEAM_DRAFT_PATH}/?id=${id}`
+}
+
+/** 進行役のURL。開いた端末が進行役になるので、参加者には配らない */
+export function hostUrl(id: string, token: string, location: { origin: string; pathname: string } = window.location): string {
+  return `${draftUrl(id, location)}&host=${encodeURIComponent(token)}`
 }

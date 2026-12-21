@@ -1,24 +1,25 @@
 import { useMemo, useState } from 'react'
 import {
-  type DraftState, PICK_REVEAL_MS, SPECTATOR, ANNOUNCE_STEP_MS, announceStartsAt, draftUrl, hostKey, lotteryEndsAt, meKey,
-  nameMap, rouletteEndsAt, teamColor,
+  type DraftState, type Seat, PICK_REVEAL_MS, ANNOUNCE_STEP_MS, announceStartsAt, draftUrl, hostKey, hostUrl, loadSeat,
+  lotteryEndsAt, nameMap, rouletteEndsAt, seatKey, teamColor,
 } from '../../utils/teamDraft'
-import { useDraft, useNow } from './useDraft'
+import { type DraftAct, useDraft, useNow } from './useDraft'
 import { Spinner } from './effects'
 import LeaderLottery from './LeaderLottery'
 import OrderRoulette from './OrderRoulette'
 import DraftBoard from './DraftBoard'
 import TeamAnnounce from './TeamAnnounce'
-import DraftSetup, { type DraftConfig } from './DraftSetup'
+import NameInput from './NameInput'
 
 /**
- * 1つのドラフトの画面。URL（?id=）を知っている人は誰でも見られる。
- * 進行役（作った端末）だけが段階を進められ、リーダーは自分の番に指名できる。
+ * 1つのドラフトの画面。参加者用URL（?id=）を知っている人は誰でも見られる。
+ * 受付中は名前を選んで参加でき、参加した端末からだけ自分の番に指名できる。
+ * 進行役（作った端末・管理用URLを開いた端末）だけが受付の管理と段階の進行をする。
  */
 export default function DraftRoom({ id }: { id: string }) {
   const { draft, error, serverNow, act } = useDraft(id)
   const [hostToken] = useState(() => localStorage.getItem(hostKey(id)))
-  const [me, setMe] = useState<string | null>(() => localStorage.getItem(meKey(id)))
+  const [seat, setSeat] = useState<Seat | null>(() => loadSeat(id))
 
   // 演出中だけ毎フレーム描き直す
   const snapshot = serverNow()
@@ -31,34 +32,41 @@ export default function DraftRoom({ id }: { id: string }) {
   }
 
   const isHost = !!hostToken
-  const chooseMe = (value: string) => {
-    localStorage.setItem(meKey(id), value)
-    setMe(value)
+  // 進行役に外されたときなど、参加者の一覧に無ければ参加していない扱いにする
+  const me = seat && draft.participants.find(p => p.id === seat.id) ? seat : null
+  const myName = me ? draft.participants.find(p => p.id === me.id)?.name : null
+  const tokens = { host: hostToken, seat: me?.token ?? null }
+
+  const saveSeat = (next: Seat | null) => {
+    if (next) localStorage.setItem(seatKey(id), JSON.stringify(next))
+    else localStorage.removeItem(seatKey(id))
+    setSeat(next)
   }
-  const meId = me && me !== SPECTATOR && draft.participants.some(p => p.id === me) ? me : null
 
   return (
     <div className="td-room">
       <header className="td-room-head">
         <div>
           <div className="td-room-title">{draft.title}</div>
-          <div className="td-hint">{draft.participants.length}人 ／ {draft.team_count}チーム</div>
+          <div className="td-hint">{draft.team_count}チーム ／ 参加 {draft.participants.length}人</div>
         </div>
-        <IdentityPicker draft={draft} me={me} onChange={chooseMe} />
+        <div className="td-me">
+          {myName ? <>👤 <b>{myName}</b> さんとして参加中</> : draft.phase === 'lobby' ? null : '観戦中'}
+        </div>
       </header>
-
-      {me === null && <Welcome draft={draft} onChoose={chooseMe} />}
 
       {isHost && <HostPanel draft={draft} now={now} hostToken={hostToken!} act={act} />}
 
       <main>
-        {draft.phase === 'lobby' && <Lobby draft={draft} isHost={isHost} />}
+        {draft.phase === 'lobby' && (
+          <Lobby draft={draft} isHost={isHost} me={me} myName={myName ?? null} act={act} tokens={tokens} onSeat={saveSeat} />
+        )}
         {draft.phase === 'leader_lottery' && <LeaderLottery draft={draft} now={now} />}
         {draft.phase === 'order_roulette' && <OrderRoulette draft={draft} now={now} />}
         {(draft.phase === 'drafting' || (draft.phase === 'done' && now < announceStartsAt(draft))) && (
           <DraftBoard
-            draft={draft} now={now} me={meId} isHost={isHost}
-            onPick={(player, pickIndex) => act({ action: 'pick', actor: meId, player, pick_index: pickIndex }, hostToken)}
+            draft={draft} now={now} me={me?.id ?? null} isHost={isHost}
+            onPick={async (player, pickIndex) => (await act({ action: 'pick', player, pick_index: pickIndex }, tokens)).error}
           />
         )}
         {draft.phase === 'done' && now >= announceStartsAt(draft) && <TeamAnnounce draft={draft} now={now} />}
@@ -80,55 +88,151 @@ function isAnimating(d: DraftState, now: number): boolean {
   }
 }
 
-function IdentityPicker({ draft, me, onChange }: { draft: DraftState; me: string | null; onChange: (v: string) => void }) {
-  return (
-    <label className="td-identity">
-      <span>あなた</span>
-      <select value={me ?? ''} onChange={e => onChange(e.target.value)}>
-        <option value="" disabled>選んでください</option>
-        <option value={SPECTATOR}>見るだけ</option>
-        {draft.participants.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
-    </label>
-  )
+/** 抽選を始められない理由（サーバーの start_problems と同じ判定） */
+function startProblems(d: DraftState): string[] {
+  const T = d.team_count
+  const problems: string[] = []
+  if (d.participants.length < T * 2) problems.push(`${T}チームに分けるには参加者が${T * 2}人以上必要です（いま${d.participants.length}人）`)
+  if (d.leader_candidates.length < T) problems.push(`リーダー候補が${T}人以上必要です（いま${d.leader_candidates.length}人）`)
+  return problems
 }
 
-/** 初めて開いた人に、自分の名前を選んでもらう（リーダーになったとき指名できるように） */
-function Welcome({ draft, onChoose }: { draft: DraftState; onChoose: (v: string) => void }) {
-  const [value, setValue] = useState('')
+function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
+  draft: DraftState
+  isHost: boolean
+  me: Seat | null
+  myName: string | null
+  act: DraftAct
+  tokens: { host: string | null; seat: string | null }
+  onSeat: (seat: Seat | null) => void
+}) {
+  const [leaving, setLeaving] = useState(false)
+  const [error, setError] = useState('')
+  const candidates = new Set(draft.leader_candidates)
+  const taken = draft.participants.map(p => p.name)
+
+  const join = async (name: string) => {
+    const { error: err, data } = await act({ action: 'join', name }, tokens)
+    if (err) return err
+    const s = data?.seat as Seat | undefined
+    if (s) onSeat(s)
+    return null
+  }
+
+  const leave = async () => {
+    setLeaving(true)
+    setError('')
+    const { error: err } = await act({ action: 'leave' }, tokens)
+    setLeaving(false)
+    if (err) setError(err)
+    else onSeat(null)
+  }
+
   return (
-    <div className="td-welcome td-pop-in">
-      <div className="td-welcome-title">ようこそ！ あなたの名前を選んでください</div>
-      <p className="td-hint">リーダーに選ばれたら、自分の番にこの端末から指名できます。参加しない人は「見るだけ」を選んでください。</p>
-      <div className="td-setup-tools">
-        <select value={value} onChange={e => setValue(e.target.value)}>
-          <option value="">名前を選ぶ</option>
-          {draft.participants.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-        <button className="td-btn td-btn-primary" disabled={!value} onClick={() => onChoose(value)}>決定</button>
-        <button className="td-btn td-btn-ghost" onClick={() => onChoose(SPECTATOR)}>見るだけ</button>
+    <div className="td-stage">
+      <div className="td-stage-title">
+        <span className="td-badge">ENTRY</span>
+        <h2>参加受付中</h2>
+        <p>{isHost ? '参加者がそろったら「リーダー抽選スタート」を押してください' : '進行役が始めると、この画面で抽選の様子が流れます'}</p>
       </div>
+
+      {me ? (
+        <div className="td-welcome td-joined td-pop-in">
+          <div className="td-welcome-title">✅ {myName} さんとして参加しました</div>
+          <p className="td-hint">このまま画面を開いて待っていてください。リーダーに選ばれたら、自分の番にこの端末から指名します。</p>
+          <button className="td-btn td-btn-ghost" disabled={leaving} onClick={leave}>参加をやめる</button>
+          {error && <div className="td-error">{error}</div>}
+        </div>
+      ) : (
+        <div className="td-welcome td-pop-in">
+          <div className="td-welcome-title">名前を選んで「参加する」を押してください</div>
+          <p className="td-hint">見るだけの人は参加しなくてもかまいません。</p>
+          <NameInput taken={taken} submitLabel="参加する" onSubmit={join} />
+        </div>
+      )}
+
+      <div className="td-entry-count">
+        <span className="td-entry-num">{draft.participants.length}</span>人が参加
+      </div>
+
+      {isHost ? (
+        <HostEntryList draft={draft} act={act} tokens={tokens} />
+      ) : (
+        <div className="td-lobby-grid">
+          {draft.participants.map(p => (
+            <span key={p.id} className={`td-chip td-pop-in ${candidates.has(p.id) ? 'td-chip-candidate' : ''} ${p.id === me?.id ? 'td-chip-me' : ''}`}>
+              {candidates.has(p.id) && '👑 '}{p.name}
+            </span>
+          ))}
+        </div>
+      )}
+      {draft.participants.length > 0 && (
+        <p className="td-hint" style={{ textAlign: 'center' }}>👑 はリーダー候補（{draft.leader_candidates.length}人）</p>
+      )}
     </div>
   )
 }
 
-function Lobby({ draft, isHost }: { draft: DraftState; isHost: boolean }) {
+/** 進行役の受付一覧。リーダー候補の付け外し、外す、代わりに追加 */
+function HostEntryList({ draft, act, tokens }: {
+  draft: DraftState
+  act: DraftAct
+  tokens: { host: string | null; seat: string | null }
+}) {
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
   const candidates = new Set(draft.leader_candidates)
+
+  const run = async (key: string, body: Record<string, unknown>) => {
+    setBusy(key)
+    setError('')
+    const { error: err } = await act(body, tokens)
+    setBusy(null)
+    setRemoving(null)
+    if (err) setError(err)
+  }
+
   return (
-    <div className="td-stage">
-      <div className="td-stage-title">
-        <span className="td-badge">STANDBY</span>
-        <h2>まもなく抽選を始めます</h2>
-        <p>{isHost ? '準備ができたら「リーダー抽選スタート」を押してください' : '進行役が始めると、この画面で抽選の様子が流れます'}</p>
+    <div className="td-host-entry">
+      <p className="td-hint">👑を押すとリーダー候補から外せます（外した人は抽選に入らず、指名される側になります）。</p>
+      <div className="td-setup-list">
+        {draft.participants.map(p => {
+          const isCandidate = candidates.has(p.id)
+          return (
+            <div key={p.id} className="td-setup-row td-pop-in">
+              <span className="td-entry-name">{p.name}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                <button
+                  className={`td-crown ${isCandidate ? 'td-crown-on' : ''}`}
+                  disabled={busy === p.id}
+                  onClick={() => run(p.id, { action: 'set_candidate', player: p.id, on: !isCandidate })}
+                  title={isCandidate ? 'リーダー候補から外す' : 'リーダー候補に戻す'}
+                >
+                  👑
+                </button>
+                {removing === p.id ? (
+                  <>
+                    <button className="td-mini td-mini-danger" disabled={busy === p.id} onClick={() => run(p.id, { action: 'remove', player: p.id })}>外す</button>
+                    <button className="td-mini" onClick={() => setRemoving(null)}>戻る</button>
+                  </>
+                ) : (
+                  <button className="td-mini" onClick={() => setRemoving(p.id)} title="参加者から外す">✕</button>
+                )}
+              </div>
+            </div>
+          )
+        })}
       </div>
-      <div className="td-lobby-grid">
-        {draft.participants.map(p => (
-          <span key={p.id} className={`td-chip ${candidates.has(p.id) ? 'td-chip-candidate' : ''}`}>
-            {candidates.has(p.id) && '👑 '}{p.name}
-          </span>
-        ))}
+      {error && <div className="td-error">{error}</div>}
+      <div className="td-host-add">
+        <div className="td-pool-head">スマホを持っていない人を代わりに追加</div>
+        <NameInput
+          taken={draft.participants.map(p => p.name)}
+          submitLabel="追加"
+          onSubmit={async name => (await act({ action: 'add', name }, tokens)).error}
+        />
       </div>
-      <p className="td-hint" style={{ textAlign: 'center' }}>👑 はリーダー候補（{draft.leader_candidates.length}人）</p>
     </div>
   )
 }
@@ -137,119 +241,90 @@ function HostPanel({ draft, now, hostToken, act }: {
   draft: DraftState
   now: number
   hostToken: string
-  act: (body: Record<string, unknown>, hostToken?: string | null) => Promise<string | null>
+  act: DraftAct
 }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState<'undo' | 'reset' | null>(null)
-  const [editing, setEditing] = useState(false)
-  const [copied, setCopied] = useState(false)
   const names = useMemo(() => nameMap(draft), [draft])
-  const url = draftUrl(draft.id)
+  const tokens = { host: hostToken }
 
   const run = async (body: Record<string, unknown>) => {
     setBusy(true)
     setError('')
-    const err = await act(body, hostToken)
+    const { error: err } = await act(body, tokens)
     setBusy(false)
     setConfirming(null)
     if (err) setError(err)
-    return err
-  }
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(url)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 2000)
-    } catch {
-      setError('コピーできませんでした。URLを長押ししてコピーしてください')
-    }
   }
 
   const lastPick = draft.picks[draft.picks.length - 1]
-  const initial: DraftConfig = {
-    title: draft.title,
-    team_count: draft.team_count,
-    participants: draft.participants.map(p => p.name),
-    leader_candidates: draft.leader_candidates.map(id => names.get(id) ?? ''),
-  }
+  const problems = startProblems(draft)
 
   return (
     <div className="td-host">
       <div className="td-host-head">🎙 進行役メニュー</div>
-      <div className="td-share">
-        <span className="td-share-url">{url}</span>
-        <button className="td-btn td-btn-ghost" onClick={copy}>{copied ? 'コピーしました' : 'URLをコピー'}</button>
-      </div>
+      <CopyRow label="参加者用URL（全員に配る）" url={draftUrl(draft.id)} />
+      <CopyRow label="管理用URL（別の端末で進行するとき用。参加者には配らない）" url={hostUrl(draft.id, hostToken)} secret />
 
-      {editing ? (
-        <DraftSetup
-          initial={initial}
-          submitLabel="この内容で更新"
-          onCancel={() => setEditing(false)}
-          onSubmit={async config => {
-            const err = await run({ action: 'configure', ...config })
-            if (!err) setEditing(false)
-            return err
-          }}
-        />
-      ) : (
-        <div className="td-host-actions">
-          {draft.phase === 'lobby' && (
-            <>
-              <button className="td-btn td-btn-primary td-btn-big" disabled={busy} onClick={() => run({ action: 'start_lottery' })}>
-                🎲 リーダー抽選スタート
-              </button>
-              <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => setEditing(true)}>参加者を変更</button>
-            </>
-          )}
-          {draft.phase === 'leader_lottery' && (
-            <button
-              className="td-btn td-btn-primary td-btn-big"
-              disabled={busy || now < lotteryEndsAt(draft)}
-              onClick={() => run({ action: 'start_roulette' })}
-            >
-              🎡 指名順ルーレットへ
-            </button>
-          )}
-          {draft.phase === 'order_roulette' && (
-            <button
-              className="td-btn td-btn-primary td-btn-big"
-              disabled={busy || now < rouletteEndsAt(draft)}
-              onClick={() => run({ action: 'start_draft' })}
-            >
-              📝 ドラフト開始
-            </button>
-          )}
-          {(draft.phase === 'drafting' || draft.phase === 'done') && lastPick && (
-            confirming === 'undo' ? (
-              <ConfirmRow
-                text={`${names.get(lastPick.leader)} チームの「${names.get(lastPick.player)}」の指名を取り消しますか？`}
-                busy={busy}
-                onYes={() => run({ action: 'undo' })}
-                onNo={() => setConfirming(null)}
-              />
-            ) : (
-              <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => setConfirming('undo')}>↩ 1つ前の指名を取り消す</button>
-            )
-          )}
-          {draft.phase !== 'lobby' && (
-            confirming === 'reset' ? (
-              <ConfirmRow
-                text="抽選と指名の結果をすべて消して、最初からやり直しますか？"
-                busy={busy}
-                onYes={() => run({ action: 'reset' })}
-                onNo={() => setConfirming(null)}
-              />
-            ) : (
-              <button className="td-btn td-btn-danger" disabled={busy} onClick={() => setConfirming('reset')}>最初からやり直す</button>
-            )
-          )}
-          {draft.phase === 'drafting' && (
-            <p className="td-hint">リーダーが端末を持っていないときは、番が来たらこの画面から代わりに指名できます。</p>
-          )}
-        </div>
+      {draft.phase === 'lobby' && <Settings draft={draft} busy={busy} onSave={body => run({ action: 'configure', ...body })} />}
+
+      <div className="td-host-actions">
+        {draft.phase === 'lobby' && (
+          <button
+            className="td-btn td-btn-primary td-btn-big"
+            disabled={busy || problems.length > 0}
+            onClick={() => run({ action: 'start_lottery' })}
+          >
+            🎲 受付を締め切ってリーダー抽選スタート
+          </button>
+        )}
+        {draft.phase === 'leader_lottery' && (
+          <button
+            className="td-btn td-btn-primary td-btn-big"
+            disabled={busy || now < lotteryEndsAt(draft)}
+            onClick={() => run({ action: 'start_roulette' })}
+          >
+            🎡 指名順ルーレットへ
+          </button>
+        )}
+        {draft.phase === 'order_roulette' && (
+          <button
+            className="td-btn td-btn-primary td-btn-big"
+            disabled={busy || now < rouletteEndsAt(draft)}
+            onClick={() => run({ action: 'start_draft' })}
+          >
+            📝 ドラフト開始
+          </button>
+        )}
+        {(draft.phase === 'drafting' || draft.phase === 'done') && lastPick && (
+          confirming === 'undo' ? (
+            <ConfirmRow
+              text={`${names.get(lastPick.leader)} チームの「${names.get(lastPick.player)}」の指名を取り消しますか？`}
+              busy={busy}
+              onYes={() => run({ action: 'undo' })}
+              onNo={() => setConfirming(null)}
+            />
+          ) : (
+            <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => setConfirming('undo')}>↩ 1つ前の指名を取り消す</button>
+          )
+        )}
+        {draft.phase !== 'lobby' && (
+          confirming === 'reset' ? (
+            <ConfirmRow
+              text="抽選と指名の結果をすべて消して、参加受付からやり直しますか？（参加者はそのまま残ります）"
+              busy={busy}
+              onYes={() => run({ action: 'reset' })}
+              onNo={() => setConfirming(null)}
+            />
+          ) : (
+            <button className="td-btn td-btn-danger" disabled={busy} onClick={() => setConfirming('reset')}>最初からやり直す</button>
+          )
+        )}
+      </div>
+      {draft.phase === 'lobby' && problems.map(p => <div key={p} className="td-hint" style={{ marginTop: 6 }}>・{p}</div>)}
+      {draft.phase === 'drafting' && (
+        <p className="td-hint" style={{ marginTop: 6 }}>スマホを持っていないリーダーの番が来たら、この画面から代わりに指名できます。</p>
       )}
       {error && <div className="td-error">{error}</div>}
       {draft.phase === 'drafting' && draft.order.length > 0 && (
@@ -259,6 +334,58 @@ function HostPanel({ draft, now, hostToken, act }: {
           ))}
         </div>
       )}
+    </div>
+  )
+}
+
+function Settings({ draft, busy, onSave }: {
+  draft: DraftState
+  busy: boolean
+  onSave: (body: { title: string; team_count: number }) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [title, setTitle] = useState(draft.title)
+  const [teamCount, setTeamCount] = useState(draft.team_count)
+  if (!open) {
+    return (
+      <button className="td-link" onClick={() => { setTitle(draft.title); setTeamCount(draft.team_count); setOpen(true) }}>
+        タイトル・チーム数を変える
+      </button>
+    )
+  }
+  return (
+    <div className="td-setup-tools" style={{ margin: '4px 0 10px' }}>
+      <input value={title} onChange={e => setTitle(e.target.value)} maxLength={60} />
+      <select value={teamCount} onChange={e => setTeamCount(Number(e.target.value))} style={{ flex: '0 0 auto' }}>
+        {Array.from({ length: 11 }, (_, i) => i + 2).map(n => <option key={n} value={n}>{n}チーム</option>)}
+      </select>
+      <button className="td-btn td-btn-ghost" onClick={() => setOpen(false)}>やめる</button>
+      <button className="td-btn td-btn-primary" disabled={busy} onClick={() => { onSave({ title, team_count: teamCount }); setOpen(false) }}>保存</button>
+    </div>
+  )
+}
+
+function CopyRow({ label, url, secret = false }: { label: string; url: string; secret?: boolean }) {
+  const [copied, setCopied] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setFailed(true)
+    }
+  }
+  return (
+    <div className="td-share">
+      <div className="td-share-label">{label}</div>
+      <div className="td-share-row">
+        {/* 管理用URLは合言葉が入るので、画面共有で見えないよう伏せる */}
+        <span className="td-share-url">{secret ? '••••••••（コピーして使う）' : url}</span>
+        <button className="td-btn td-btn-ghost" onClick={copy}>{copied ? 'コピーしました' : 'コピー'}</button>
+      </div>
+      {failed && <div className="td-hint">コピーできませんでした。{secret ? '' : 'URLを長押ししてコピーしてください'}</div>}
     </div>
   )
 }
