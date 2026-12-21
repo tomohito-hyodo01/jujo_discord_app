@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import {
   type DraftState, type Seat, PICK_REVEAL_MS, ANNOUNCE_STEP_MS, announceStartsAt, draftUrl, hostKey, hostUrl, loadSeat,
   LOTTERY_SPIN_MS, R1_SUMMARY_MS, R1_WINNER_HOLD_MS, ROULETTE_SPIN_MS, lotteryEndsAt, nameMap, r1StepReadyAt, rouletteEndsAt,
-  seatKey, teamColor,
+  seatKey, simRounds, teamColor, pairingEndsAt,
 } from '../../utils/teamDraft'
 import { type DraftAct, apiUrl, useDraft, useNow } from './useDraft'
 import { Spinner } from './effects'
@@ -10,7 +10,7 @@ import LeaderLottery from './LeaderLottery'
 import OrderRoulette from './OrderRoulette'
 import DraftBoard from './DraftBoard'
 import TeamAnnounce from './TeamAnnounce'
-import NameInput from './NameInput'
+import NameInput, { PositionTag } from './NameInput'
 
 /**
  * 1つのドラフトの画面。参加者用URL（?id=）を知っている人は誰でも見られる。
@@ -74,7 +74,7 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
         // 抽選の演出が終わってから知らせる（先に出すと結果が見えてしまう）
         <div className="td-welcome td-leader-notice td-pop-in" style={{ ['--team' as string]: teamColor(draft, me.id) }}>
           <div className="td-welcome-title">👑 あなたはリーダーに選ばれました！</div>
-          <p className="td-hint">ドラフトが始まると「ドラフト指名へ進む」が出ます。1巡目は全リーダーが同時に指名し、2巡目からは自分の番に出ます。この画面を開いたままお待ちください。</p>
+          <p className="td-hint">ドラフトが始まると「ドラフト指名へ進む」が出ます。1〜3巡目は全リーダーが同時に指名し、4巡目からはランダムに組んだ前衛・後衛のペアを、自分の番に1組指名します。この画面を開いたままお待ちください。</p>
         </div>
       )}
 
@@ -114,7 +114,8 @@ function isAnimating(d: DraftState, now: number): boolean {
       const ev = d.r1_events?.[d.r1_events.length - 1]
       // 一斉公開は、めくっている間とくじの間だけ毎フレーム描く
       const revealing = !!ev && now < r1StepReadyAt(ev) + R1_WINNER_HOLD_MS + R1_SUMMARY_MS + 200
-      return revealing || (!!last && now - last.at < PICK_REVEAL_MS + 200)
+      const pairEnd = pairingEndsAt(d)
+      return revealing || (!!last && now - last.at < PICK_REVEAL_MS + 200) || (pairEnd !== null && now < pairEnd + 200)
     }
     case 'done': return now < announceStartsAt(d) + d.team_count * ANNOUNCE_STEP_MS + 12000
     default: return false
@@ -142,8 +143,8 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
   const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState('')
 
-  const join = async (name: string) => {
-    const { error: err, data } = await act({ action: 'join', name }, tokens)
+  const join = async (name: string, position: string) => {
+    const { error: err, data } = await act({ action: 'join', name, position }, tokens)
     if (err) return err
     const s = data?.seat as Seat | undefined
     if (s) onSeat(s)
@@ -193,7 +194,7 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
         <div className="td-lobby-grid">
           {draft.participants.map(p => (
             <span key={p.id} className={`td-chip td-pop-in ${p.id === me?.id ? 'td-chip-me' : ''}`}>
-              {p.name}
+              {p.name}<PositionTag position={p.position} />
             </span>
           ))}
         </div>
@@ -233,7 +234,7 @@ function HostEntryList({ draft, act, tokens }: {
           const isCandidate = candidates.has(p.id)
           return (
             <div key={p.id} className={`td-setup-row td-pop-in ${isCandidate ? 'td-row-candidate' : ''}`}>
-              <span className="td-entry-name">{p.name}</span>
+              <span className="td-entry-name">{p.name}<PositionTag position={p.position} /></span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                 <button
                   className={`td-mini td-candidate ${isCandidate ? 'td-candidate-on' : ''}`}
@@ -261,7 +262,7 @@ function HostEntryList({ draft, act, tokens }: {
         <div className="td-pool-head">スマホを持っていない人を代わりに追加</div>
         <NameInput
           submitLabel="追加"
-          onSubmit={async name => (await act({ action: 'add', name }, tokens)).error}
+          onSubmit={async (name, position) => (await act({ action: 'add', name, position }, tokens)).error}
         />
       </div>
     </div>
@@ -357,9 +358,9 @@ function HostPanel({ draft, now, hostToken, act }: {
         {(draft.phase === 'drafting' || draft.phase === 'done') && (lastPick || (draft.r1_events ?? []).length > 0) && (
           confirming === 'undo' ? (
             <ConfirmRow
-              text={lastPick && lastPick.round >= 2
+              text={lastPick && lastPick.round > simRounds(draft)
                 ? `${names.get(lastPick.leader)} チームの「${names.get(lastPick.player)}」の指名を取り消しますか？`
-                : '1巡目の直前の一斉公開を取り消して、その回の指名からやり直しますか？'}
+                : '直前の一斉公開を取り消して、その回の指名からやり直しますか？'}
               busy={busy}
               onYes={() => run({ action: 'undo' })}
               onNo={() => setConfirming(null)}
@@ -400,7 +401,7 @@ function HostPanel({ draft, now, hostToken, act }: {
       {error && <div className="td-error">{error}</div>}
       {draft.phase === 'drafting' && draft.order.length > 0 && (
         <div className="td-hint" style={{ marginTop: 6 }}>
-          指名順: {draft.order.map((lid, i) => (
+          ルーレットの順（外れの数が同じときの順）: {draft.order.map((lid, i) => (
             <span key={lid} style={{ color: teamColor(draft, lid), marginRight: 8 }}>{i + 1}.{names.get(lid)}</span>
           ))}
         </div>

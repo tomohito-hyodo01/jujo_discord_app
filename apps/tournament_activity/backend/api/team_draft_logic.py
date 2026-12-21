@@ -10,11 +10,17 @@ DBを使わない純粋な関数だけを置く。ルーター（api/routers/tea
   lobby          参加受付。参加者が自分の名前で参加し、進行役がリーダー候補を決める
   leader_lottery リーダーをくじで選ぶ。結果はサーバーで決め、画面は時刻に合わせて演出する
   order_roulette 指名の順番をルーレットで決める
-  drafting       プロ野球のドラフトと同じやり方で指名する
-                   1巡目: 全リーダーが同時に指名し（bids）、そろったら一斉に公開する（r1_events）。
-                          被った選手はくじで交渉権を決め、外れたリーダーは再指名する。全員決まるまで繰り返す
-                   2巡目以降: ルーレットで決めた順番で1人ずつ指名する。巡ごとに向きを逆にする
-                          （2巡目は順番どおり、3巡目は逆順、4巡目は順番どおり…）
+  drafting       プロ野球のドラフトに近いやり方で指名する
+                   1〜3巡目（SIM_ROUNDS）: 全リーダーが同時に指名し（bids）、そろったら一斉に公開する
+                          （r1_events。名前は1巡目だけだった頃のまま。各回に round を持つ）。
+                          被った選手はくじで交渉権を決め、外れたリーダーは再指名する（外れ1位・外れ2位…）。
+                          その巡の全員が決まるまで繰り返す
+                   4巡目以降: 同時指名が終わったら、進行役が残りの選手をランダムに前衛・後衛のペアにする
+                          （make_pairs。前衛・後衛がそろわない余りは同じポジションどうし、最後の1人は1人のまま）。
+                          そのあと1チームずつ、ペアを1組指名する（1回の番で2人）。
+                          順番は、同時指名のくじで外れた回数が多いチームから。
+                          同じ回数のチームどうしはルーレットで決めた順番。毎巡同じ順番
+                          （ペアの2人は同じ turn を持つ。turn は同時指名のあとの番の通し番号）
   done           全員の所属が決まった
 
 1巡目の指名（bids）は公開まで画面に返さない（ルーターで「指名済みのリーダー」だけにする）。
@@ -40,8 +46,14 @@ MAX_PARTICIPANTS = 80
 MAX_TEAMS = 12
 MAX_NAME_LENGTH = 30
 
+# 参加者のポジション（前衛・後衛）。前の版で参加した人は None（どちらとしても扱う）
+POSITIONS = ('front', 'back')
+POSITION_LABEL = {'front': '前衛', 'back': '後衛'}
+
 # 演出の開始までの待ち時間。全員の画面が次の状態を受け取るまでの猶予で、画面ではカウントダウンを出す
 START_DELAY_MS = 3000
+# 全リーダーが同時に指名する巡の数（参加者が少なく、全チームが指名できない巡は1人ずつにする）
+SIM_ROUNDS = 3
 # 2人目以降を進めたときの待ち時間。各端末がポーリング（1秒ごと）で受け取ってから一斉に動かすため
 STEP_DELAY_MS = 1500
 
@@ -106,15 +118,22 @@ def start_problems(state: Dict[str, Any]) -> List[str]:
     return problems
 
 
-def _add_participant(s: Dict[str, Any], raw_name: Any, token: Optional[str]) -> str:
+def clean_position(raw: Any) -> str:
+    if raw not in POSITIONS:
+        raise DraftError('前衛か後衛を選んでください')
+    return raw
+
+
+def _add_participant(s: Dict[str, Any], raw_name: Any, token: Optional[str], raw_position: Any = None) -> str:
     name = clean_name(raw_name)
+    position = clean_position(raw_position)
     if any(p['name'] == name for p in s['participants']):
         raise DraftError(f'「{name}」さんはもう参加しています', status=409)
     if len(s['participants']) >= MAX_PARTICIPANTS:
         raise DraftError(f'参加者は{MAX_PARTICIPANTS}人までです')
     pid = f"p{s['next_pid']}"
     s['next_pid'] += 1
-    s['participants'] = s['participants'] + [{'id': pid, 'name': name}]
+    s['participants'] = s['participants'] + [{'id': pid, 'name': name, 'position': position}]
     # 最初は全員リーダー候補にし、やらない人は進行役が外す
     s['leader_candidates'] = s['leader_candidates'] + [pid]
     if token:
@@ -141,6 +160,8 @@ def _clear_results(state: Dict[str, Any]) -> None:
     state['picks'] = []
     state['bids'] = {}
     state['r1_events'] = []
+    state['pairs'] = []
+    state['pairing_at'] = None
     state['draft_started_at'] = None
     state['done_at'] = None
 
@@ -150,35 +171,115 @@ def total_picks(state: Dict[str, Any]) -> int:
     return len(state['participants']) - state['team_count']
 
 
-def round1_done(state: Dict[str, Any]) -> bool:
-    return sum(1 for p in state['picks'] if p['round'] == 1) >= state['team_count']
+def sim_rounds(state: Dict[str, Any]) -> int:
+    """同時指名にする巡の数。全チームが1人ずつ指名できる巡だけ（参加者が少なければ減らす）"""
+    return min(SIM_ROUNDS, total_picks(state) // state['team_count'])
+
+
+def current_sim_round(state: Dict[str, Any]) -> Optional[int]:
+    """いま同時指名をしている巡（1から）。同時指名の巡が全部終わっていれば None"""
+    T = state['team_count']
+    for r in range(1, sim_rounds(state) + 1):
+        if sum(1 for p in state['picks'] if p['round'] == r) < T:
+            return r
+    return None
+
+
+def sim_done(state: Dict[str, Any]) -> bool:
+    return current_sim_round(state) is None
 
 
 def pending_bidders(state: Dict[str, Any]) -> List[str]:
-    """1巡目の指名がまだ決まっていないリーダー（指名順の並び）"""
-    done = {p['leader'] for p in state['picks'] if p['round'] == 1}
+    """いまの同時指名の巡で、指名がまだ決まっていないリーダー（指名順の並び）"""
+    r = current_sim_round(state)
+    if r is None:
+        return []
+    done = {p['leader'] for p in state['picks'] if p['round'] == r}
     return [lid for lid in (state['order'] or state['leaders']) if lid not in done]
 
 
+def loss_counts(state: Dict[str, Any]) -> Dict[str, int]:
+    """同時指名のくじで外れた回数（リーダーごと）"""
+    counts = {lid: 0 for lid in state['leaders']}
+    for e in state.get('r1_events') or []:
+        for c in e['contests']:
+            for lid in c['leaders']:
+                if lid != c['winner']:
+                    counts[lid] = counts.get(lid, 0) + 1
+    return counts
+
+
+def priority_order(state: Dict[str, Any]) -> List[str]:
+    """1人ずつ指名する巡の順番。外れが多いチームから、同じならルーレットの順"""
+    losses = loss_counts(state)
+    order = state['order'] or state['leaders']
+    return sorted(order, key=lambda lid: (-losses.get(lid, 0), order.index(lid)))
+
+
 def sequential_leader(state: Dict[str, Any], k: int) -> str:
-    """2巡目以降の k 番目（0から）の指名をするリーダー。巡ごとに向きを逆にする"""
-    T = state['team_count']
-    rnd = 2 + k // T
-    pos = k % T
-    return state['order'][pos] if rnd % 2 == 0 else state['order'][T - 1 - pos]
+    """同時指名のあとの k 番目（0から）の指名をするリーダー。毎巡同じ順番"""
+    prio = priority_order(state)
+    return prio[k % len(prio)]
+
+
+def turns_taken(state: Dict[str, Any]) -> int:
+    """同時指名のあとに済んだ番の数（ペアは2人で1回）"""
+    nsim = sim_rounds(state)
+    seq = [p for p in state['picks'] if p['round'] > nsim]
+    # turn を持たない指名（ペア指名ができる前の版）は1人1回として数える
+    return len({p.get('turn', ('old', i)) for i, p in enumerate(seq)})
 
 
 def current_leader(state: Dict[str, Any]) -> Optional[str]:
-    """2巡目以降で、いま指名する番のリーダーID（1巡目の間やドラフト中でなければ None）"""
+    """同時指名のあとで、いま指名する番のリーダーID（同時指名の間やドラフト中でなければ None）"""
     if state['phase'] != 'drafting' or not state['order']:
         return None
-    if len(state['picks']) >= total_picks(state) or not round1_done(state):
+    if len(state['picks']) >= total_picks(state) or not sim_done(state):
         return None
-    return sequential_leader(state, len(state['picks']) - state['team_count'])
+    return sequential_leader(state, turns_taken(state))
 
 
-def _resolve_round1(s: Dict[str, Any], at: int, rng: random.Random) -> None:
-    """そろった1巡目の指名を公開する。被った選手はくじで交渉権を決め、外れた人は次の再指名に回す"""
+def position_of(state: Dict[str, Any], pid: str) -> Optional[str]:
+    return next((p.get('position') for p in state['participants'] if p['id'] == pid), None)
+
+
+def make_pairs(state: Dict[str, Any], rng: random.Random) -> List[List[str]]:
+    """残りの選手をランダムに前衛・後衛のペアにする。各ペアは前衛を先に並べる。
+
+    前衛と後衛をそれぞれ混ぜて組み、足りない側はポジション未設定の人で埋める。
+    それでも余った人は同じポジションどうしで組み、最後に1人残ればその人だけの組にする。
+    """
+    avail = available_ids(state)
+    fronts = [a for a in avail if position_of(state, a) == 'front']
+    backs = [a for a in avail if position_of(state, a) == 'back']
+    free = [a for a in avail if position_of(state, a) not in ('front', 'back')]
+    for group in (fronts, backs, free):
+        rng.shuffle(group)
+    pairs: List[List[str]] = []
+    while fronts and backs:
+        pairs.append([fronts.pop(), backs.pop()])
+    while fronts and free:
+        pairs.append([fronts.pop(), free.pop()])
+    while backs and free:
+        pairs.append([free.pop(), backs.pop()])
+    rest = fronts + backs + free
+    while len(rest) >= 2:
+        pairs.append([rest.pop(), rest.pop()])
+    if rest:
+        pairs.append([rest.pop()])
+    rng.shuffle(pairs)
+    return pairs
+
+
+def open_pairs(state: Dict[str, Any]) -> List[List[str]]:
+    """まだ指名されていないペア"""
+    taken = {p['player'] for p in state['picks']}
+    return [pair for pair in state.get('pairs', []) if not any(pid in taken for pid in pair)]
+
+
+def _resolve_round(s: Dict[str, Any], at: int, rng: random.Random) -> None:
+    """そろった同時指名を公開する。被った選手はくじで交渉権を決め、外れた人は次の再指名に回す"""
+    rnd = current_sim_round(s)
     bidders = pending_bidders(s)
     entries = [{'leader': lid, 'player': s['bids'][lid]} for lid in bidders]
     by_player: Dict[str, List[str]] = {}
@@ -194,10 +295,11 @@ def _resolve_round1(s: Dict[str, Any], at: int, rng: random.Random) -> None:
             winners[win] = player
             contests.append({'player': player, 'leaders': leaders, 'winner': win})
     s['picks'] = s['picks'] + [
-        {'leader': lid, 'player': winners[lid], 'round': 1, 'at': at} for lid in bidders if lid in winners
+        {'leader': lid, 'player': winners[lid], 'round': rnd, 'at': at} for lid in bidders if lid in winners
     ]
     s['r1_events'] = s['r1_events'] + [{
         'attempt': len(s['r1_events']) + 1,
+        'round': rnd,
         'at': at,
         'bids': entries,
         'contests': contests,
@@ -257,7 +359,11 @@ def apply_action(
     # 進行役が1人ずつ進める形にする前のドラフトには *_steps が無いので補う
     s.setdefault('lottery_steps', [])
     s.setdefault('roulette_steps', [])
-    s['r1_events'] = [{**e, 'steps': list(e.get('steps', []))} for e in s['r1_events']]
+    # ペア指名ができる前のドラフトには pairs が無いので補う
+    s.setdefault('pairs', [])
+    s.setdefault('pairing_at', None)
+    s['pairs'] = [list(p) for p in s['pairs']]
+    s['r1_events'] = [{**e, 'steps': list(e.get('steps', [])), 'round': e.get('round', 1)} for e in s['r1_events']]
     if 'next_pid' not in s:
         s['next_pid'] = max([int(p['id'][1:]) for p in s['participants'] if p['id'][1:].isdigit()] or [0]) + 1
     phase = s['phase']
@@ -275,7 +381,7 @@ def apply_action(
         if seat:
             name = next((p['name'] for p in s['participants'] if p['id'] == seat), '')
             raise DraftError(f'この端末は「{name}」さんとして参加しています', status=409)
-        _add_participant(s, payload.get('name'), payload.get('token'))
+        _add_participant(s, payload.get('name'), payload.get('token'), payload.get('position'))
         return s
 
     if action == 'leave':
@@ -289,7 +395,7 @@ def apply_action(
         # スマホを持っていない人などを、進行役が代わりに参加させる
         require_host()
         require_lobby('参加者を変えられるのは、くじ引きを始める前だけです')
-        _add_participant(s, payload.get('name'), None)
+        _add_participant(s, payload.get('name'), None, payload.get('position'))
         return s
 
     if action == 'remove':
@@ -379,11 +485,11 @@ def apply_action(
         return s
 
     if action == 'bid':
-        # 1巡目の指名。全員そろうまで中身は公開しない。そろう前なら出し直せる
+        # 同時指名（1〜3巡目）。全員そろうまで中身は公開しない。そろう前なら出し直せる
         if phase != 'drafting':
             raise DraftError('いまは指名できません')
-        if round1_done(s):
-            raise DraftError('1巡目の指名は終わりました', status=409)
+        if sim_done(s):
+            raise DraftError('全員同時に指名する巡は終わりました', status=409)
         if reveal_pending(s):
             raise DraftError('一斉公開が終わるまでお待ちください', status=409)
         attempt = payload.get('attempt')
@@ -399,14 +505,14 @@ def apply_action(
         s['bids'] = {**s['bids'], leader: player}
         if all(lid in s['bids'] for lid in pending_bidders(s)):
             # 結果はここで決めるが、公開は進行役が1枚ずつめくる（next_reveal）
-            _resolve_round1(s, now, rng)
+            _resolve_round(s, now, rng)
             if len(s['picks']) >= total_picks(s):
                 s['phase'] = 'done'
                 s['done_at'] = s['r1_events'][-1]['at']
         return s
 
     if action == 'next_reveal':
-        # 1巡目の一斉公開を1つ進める（1チームめくる、または重複のくじを1件回す）
+        # 同時指名の一斉公開を1つ進める（1チームめくる、または重複のくじを1件回す）
         require_host()
         if phase not in ('drafting', 'done') or not reveal_pending(s):
             raise DraftError('めくる指名がありません', status=409)
@@ -415,13 +521,28 @@ def apply_action(
         s['r1_events'] = s['r1_events'][:-1] + [{**last, 'steps': last['steps'] + [now + STEP_DELAY_MS]}]
         return s
 
+    if action == 'make_pairs':
+        # 同時指名が終わったら、残りの選手をランダムにペアにする（全員の画面でシャッフルの演出が流れる）
+        require_host()
+        if phase != 'drafting' or not sim_done(s):
+            raise DraftError('ペアは同時指名の巡が終わってから組みます')
+        if reveal_pending(s):
+            raise DraftError('一斉公開が終わるまでお待ちください', status=409)
+        if s['pairs']:
+            raise DraftError('ペアはもう組みました', status=409)
+        s['pairs'] = make_pairs(s, rng)
+        s['pairing_at'] = now
+        return s
+
     if action == 'pick':
         if phase != 'drafting':
             raise DraftError('いまは指名できません')
-        if not round1_done(s):
-            raise DraftError('1巡目は全員が同時に指名します')
+        if not sim_done(s):
+            raise DraftError(f'{current_sim_round(s)}巡目は全員が同時に指名します')
         if reveal_pending(s):
             raise DraftError('一斉公開が終わるまでお待ちください', status=409)
+        if not s['pairs']:
+            raise DraftError('進行役がペアを組むまでお待ちください', status=409)
         # 画面の表示が古いまま押されたときに、別の巡の指名として入らないようにする。
         # 番の判定より先に見て、二重に押したときも「先に入った」と伝える
         expected = payload.get('pick_index')
@@ -431,16 +552,16 @@ def apply_action(
         # 本人の端末（参加したときの合言葉）か、進行役だけが指名できる
         if not is_host and seat != leader:
             raise DraftError('あなたの指名の番ではありません', status=403)
+        # ペアを1組指名する（player にはペアのだれか1人のIDを渡す）
         player = payload.get('player')
-        if player not in available_ids(s):
-            raise DraftError('その人はもう指名されています', status=409)
-        index = len(s['picks'])
-        s['picks'] = s['picks'] + [{
-            'leader': leader,
-            'player': player,
-            'round': 2 + (index - s['team_count']) // s['team_count'],
-            'at': now,
-        }]
+        chosen = next((pair for pair in open_pairs(s) if player in pair), None)
+        if chosen is None:
+            raise DraftError('そのペアはもう指名されています', status=409)
+        turn = turns_taken(s)
+        rnd = sim_rounds(s) + 1 + turn // s['team_count']
+        s['picks'] = s['picks'] + [
+            {'leader': leader, 'player': pid, 'round': rnd, 'turn': turn, 'at': now} for pid in chosen
+        ]
         if len(s['picks']) >= total_picks(s):
             s['phase'] = 'done'
             s['done_at'] = now
@@ -450,13 +571,22 @@ def apply_action(
         require_host()
         if phase not in ('drafting', 'done') or not (s['picks'] or s['bids']):
             raise DraftError('取り消せる指名がありません')
-        if s['picks'] and s['picks'][-1]['round'] >= 2:
-            s['picks'] = s['picks'][:-1]
+        if s['picks'] and s['picks'][-1]['round'] > sim_rounds(s):
+            # 直前の番をまとめて取り消す（ペアなら2人とも）
+            last = s['picks'][-1]
+            if 'turn' in last:
+                s['picks'] = [p for p in s['picks'] if not (p['round'] > sim_rounds(s) and p.get('turn') == last['turn'])]
+            else:
+                s['picks'] = s['picks'][:-1]
+        elif s['pairs']:
+            # まだだれもペアを指名していなければ、ペア分けを取り消す
+            s['pairs'] = []
+            s['pairing_at'] = None
         elif s['r1_events']:
-            # 1巡目は、直前の一斉公開をまるごと取り消して、その回の指名からやり直す
+            # 同時指名の巡は、直前の一斉公開をまるごと取り消して、その回の指名からやり直す
             last = s['r1_events'][-1]
             s['r1_events'] = s['r1_events'][:-1]
-            s['picks'] = [p for p in s['picks'] if not (p['round'] == 1 and p['at'] == last['at'])]
+            s['picks'] = [p for p in s['picks'] if not (p['round'] == last['round'] and p['at'] == last['at'])]
             s['bids'] = {}
         else:
             s['bids'] = {}

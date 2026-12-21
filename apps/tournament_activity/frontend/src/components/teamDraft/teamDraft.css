@@ -125,6 +125,7 @@
   font-family: inherit;
 }
 .td-recent-row:hover { border-color: #f59e0b; }
+.td-delete-all { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .td-recent-line { display: flex; gap: 6px; align-items: stretch; }
 .td-recent-line .td-recent-row { flex: 1; min-width: 0; }
 .td-recent-delete { padding: 0 12px; border-radius: 10px; }
@@ -434,7 +435,18 @@
   background: rgba(15, 23, 42, 0.8); border-left: 4px solid var(--team);
 }
 
-/* 1巡目の同時指名: だれが指名を済ませたか */
+/* 1人ずつ指名する巡の順番（外れが多い順） */
+.td-prio { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 10px; font-size: 12px; color: #94a3b8; }
+.td-prio-item { display: inline-flex; align-items: center; gap: 4px; }
+.td-prio-item small { color: #fca5a5; }
+.td-prio-now { color: #fff; font-weight: 800; text-shadow: 0 0 8px var(--team); }
+.td-prio-arrow { color: #475569; }
+.td-team-loss {
+  margin-left: auto; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 800;
+  color: #fecaca; background: #3b1219; border: 1px solid #7f1d1d;
+}
+
+/* 同時指名: だれが指名を済ませたか */
 .td-bid-status { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 12px; }
 .td-bid-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px;
@@ -573,3 +585,40 @@
 @media (prefers-reduced-motion: reduce) {
   .td-bg::after, .td-reveal-rays { animation: none; }
 }
+
+/* 前衛・後衛 */
+.td-position-pick { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.td-position-btn {
+  min-width: 88px; padding: 9px 16px; border-radius: 10px; font-size: 15px; font-weight: 800; cursor: pointer;
+  color: #94a3b8; background: transparent; border: 1.5px dashed #475569; transition: all .15s;
+}
+.td-position-btn.td-position-front.td-position-on { color: #0b1220; background: #38bdf8; border: 1.5px solid #7dd3fc; box-shadow: 0 0 12px #38bdf8aa; }
+.td-position-btn.td-position-back.td-position-on { color: #0b1220; background: #f472b6; border: 1.5px solid #f9a8d4; box-shadow: 0 0 12px #f472b6aa; }
+.td-position-hint { font-size: 12px; color: #fca5a5; }
+.td-pos-tag {
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-left: 5px;
+  border-radius: 5px; font-size: 11px; font-weight: 800; color: #0b1220; vertical-align: middle; flex-shrink: 0;
+}
+.td-pos-front { background: #38bdf8; }
+.td-pos-back { background: #f472b6; }
+.td-reveal-pair { display: flex; gap: 28px; justify-content: center; flex-wrap: wrap; }
+.td-reveal-pos { font-size: 14px; letter-spacing: .2em; color: #fde047; margin-bottom: 4px; }
+
+/* ランダムペア */
+.td-pair-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.td-pair-card {
+  display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px;
+  background: #111827; border: 1px solid #334155; text-align: left; color: #e2e8f0; font-size: 14px;
+}
+.td-pair-btn { cursor: pointer; font: inherit; }
+.td-pair-btn:hover { border-color: #64748b; }
+.td-pair-member { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+.td-pair-member .td-pos-tag { margin-left: 0; }
+.td-pair-shuffle {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px;
+  width: 100%; margin-top: 18px;
+}
+.td-pair-spinning { opacity: .75; filter: blur(.4px); border-style: dashed; }
+.td-pair-spinning .td-pair-member { color: #94a3b8; }
+.td-pair-settled { border-color: #fde047; box-shadow: 0 0 16px #fde04766; background: #1e1b10; }
+.td-pair-inner { width: min(92vw, 820px); }

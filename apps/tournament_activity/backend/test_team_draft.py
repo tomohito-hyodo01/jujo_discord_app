@@ -51,11 +51,17 @@ def seat_of(state, token):
     return next((pid for pid, t in state['seats'].items() if t == token), None)
 
 
-def join_all(state, count):
-    """count 人が自分の端末で参加する。合言葉は tok{i}"""
+def join_all(state, count, positions=None):
+    """count 人が自分の端末で参加する。合言葉は tok{i}。ポジションは前衛・後衛を交互（positions で指定も可）"""
     for i in range(1, count + 1):
-        state = L.apply_action(state, 'join', is_host=False, payload={'name': f'選手{i:02d}', 'token': f'tok{i}'})
+        pos = positions[i - 1] if positions else ('front' if i % 2 else 'back')
+        state = L.apply_action(state, 'join', is_host=False, payload={'name': f'選手{i:02d}', 'token': f'tok{i}', 'position': pos})
     return state
+
+
+def pair_ids(s):
+    """まだ指名されていないペアの1組目（pick に渡す player）"""
+    return {'player': L.open_pairs(s)[0][0]}
 
 
 def lottery_all(s):
@@ -88,21 +94,23 @@ print('作成と参加受付')
 s = L.new_state('', 6)
 check('参加者0人で作れる', (s['phase'], s['participants'], s['title']), ('lobby', [], 'チーム分けドラフト'))
 raises('チーム数の範囲外は作れない', lambda: L.new_state('', 1))
-s = L.apply_action(s, 'join', is_host=False, payload={'name': '  選手01 ', 'token': 'tok1'})
-check('名前の前後の空白を除いて参加', s['participants'], [{'id': 'p1', 'name': '選手01'}])
+s = L.apply_action(s, 'join', is_host=False, payload={'name': '  選手01 ', 'token': 'tok1', 'position': 'front'})
+check('名前の前後の空白を除いて参加', s['participants'], [{'id': 'p1', 'name': '選手01', 'position': 'front'}])
 check('参加した端末の合言葉を覚える', seat_of(s, 'tok1'), 'p1')
 check('参加者は最初からリーダー候補', s['leader_candidates'], ['p1'])
-raises('同じ名前では参加できない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': '選手01', 'token': 'x'}), status=409)
-raises('参加済みの端末からもう1人は参加できない', lambda: L.apply_action(s, 'join', is_host=False, seat='p1', payload={'name': '別人', 'token': 'x'}), status=409)
-raises('名前が空だと参加できない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': '  ', 'token': 'x'}))
+raises('同じ名前では参加できない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': '選手01', 'token': 'x', 'position': 'front'}), status=409)
+raises('参加済みの端末からもう1人は参加できない', lambda: L.apply_action(s, 'join', is_host=False, seat='p1', payload={'name': '別人', 'token': 'x', 'position': 'back'}), status=409)
+raises('前衛か後衛を選ばないと参加できない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': 'ポジションなし', 'token': 'x'}))
+raises('前衛・後衛以外は選べない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': 'ポジション不正', 'token': 'x', 'position': 'mid'}))
+raises('名前が空だと参加できない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': '  ', 'token': 'x', 'position': 'back'}))
 s = L.apply_action(s, 'leave', is_host=False, seat='p1')
 check('参加をやめると一覧と候補と合言葉から消える', (s['participants'], s['leader_candidates'], s['seats']), ([], [], {}))
 raises('参加していない端末はやめられない', lambda: L.apply_action(s, 'leave', is_host=False), status=403)
 
 print('進行役の操作')
 s = join_all(L.new_state('春', 6), 11)
-raises('進行役でなければ代わりに追加できない', lambda: L.apply_action(s, 'add', is_host=False, payload={'name': '代理'}), status=403)
-s = L.apply_action(s, 'add', is_host=True, payload={'name': 'スマホなし'})
+raises('進行役でなければ代わりに追加できない', lambda: L.apply_action(s, 'add', is_host=False, payload={'name': '代理', 'position': 'back'}), status=403)
+s = L.apply_action(s, 'add', is_host=True, payload={'name': 'スマホなし', 'position': 'back'})
 check('代わりに追加した人は合言葉なし', (s['participants'][-1]['id'], 'p12' in s['seats']), ('p12', False))
 s = L.apply_action(s, 'set_candidate', is_host=True, payload={'player': 'p12', 'on': False})
 check('リーダー候補から外せる', 'p12' in s['leader_candidates'], False)
@@ -110,7 +118,7 @@ s = L.apply_action(s, 'set_candidate', is_host=True, payload={'player': 'p12', '
 check('戻すと参加順の位置に入る', s['leader_candidates'][-1], 'p12')
 s = L.apply_action(s, 'remove', is_host=True, payload={'player': 'p3'})
 check('進行役は参加者を外せる', ('p3' in [p['id'] for p in s['participants']], 'p3' in s['seats']), (False, False))
-s = L.apply_action(s, 'join', is_host=False, payload={'name': '選手03', 'token': 'tok3b'})
+s = L.apply_action(s, 'join', is_host=False, payload={'name': '選手03', 'token': 'tok3b', 'position': 'front'})
 check('外した人が入り直すと新しいID', seat_of(s, 'tok3b'), 'p13')
 s = L.apply_action(s, 'configure', is_host=True, payload={'title': '秋の団体戦', 'team_count': 4})
 check('題名とチーム数を変えられる', (s['title'], s['team_count']), ('秋の団体戦', 4))
@@ -119,7 +127,7 @@ raises('進行役でなければ設定を変えられない', lambda: L.apply_ac
 print('開始の条件')
 few = join_all(L.new_state('', 6), 11)
 raises('参加者がチーム数×2未満だと始められない', lambda: L.apply_action(few, 'start_lottery', is_host=True))
-few = L.apply_action(few, 'join', is_host=False, payload={'name': '12人目', 'token': 't12'})
+few = L.apply_action(few, 'join', is_host=False, payload={'name': '12人目', 'token': 't12', 'position': 'back'})
 for pid in ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7']:
     few = L.apply_action(few, 'set_candidate', is_host=True, payload={'player': pid, 'on': False})
 raises('リーダー候補がチーム数未満だと始められない', lambda: L.apply_action(few, 'start_lottery', is_host=True))
@@ -127,12 +135,12 @@ raises('リーダー候補がチーム数未満だと始められない', lambda
 print('くじ引きと順番決め')
 rng = random.Random(1)
 s = join_all(L.new_state('', 6), 35)
-s = L.apply_action(s, 'add', is_host=True, payload={'name': 'スマホなし'})
+s = L.apply_action(s, 'add', is_host=True, payload={'name': 'スマホなし', 'position': 'back'})
 raises('進行役でなければ始められない', lambda: L.apply_action(s, 'start_lottery', is_host=False), status=403)
 s = L.apply_action(s, 'start_lottery', is_host=True, now=1000, rng=rng)
 check('リーダーは6人で重複なし', len(set(s['leaders'])), 6)
 check('演出の開始は少し後', s['leader_lottery_at'], 1000 + L.START_DELAY_MS)
-raises('抽選が始まったら参加できない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': '遅刻', 'token': 'x'}))
+raises('抽選が始まったら参加できない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': '遅刻', 'token': 'x', 'position': 'front'}))
 raises('抽選が始まったら参加をやめられない', lambda: L.apply_action(s, 'leave', is_host=False, seat='p1'))
 check('1人目はすぐ回す', s['lottery_steps'], [1000 + L.START_DELAY_MS])
 raises('抽選が終わる前はルーレットに進めない', lambda: L.apply_action(s, 'start_roulette', is_host=True, rng=rng))
@@ -198,49 +206,116 @@ s = L.apply_action(s, 'undo', is_host=True)
 check('取り消すと直前の公開をやり直せる', (len(s['r1_events']), L.pending_bidders(s)), (1, losers))
 s = L.apply_action(s, 'bid', is_host=False, seat=losers[0], payload={'player': pool[4]}, now=20000)
 s = L.apply_action(s, 'bid', is_host=False, seat=losers[1], payload={'player': pool[5]}, now=20000)
-raises('めくり終わるまでは2巡目の指名もできない', lambda: L.apply_action(s, 'pick', is_host=True, payload={'player': L.available_ids(s)[0]}), status=409)
+raises('めくり終わるまでは2巡目の指名もできない', lambda: L.apply_action(s, 'bid', is_host=True, payload={'leader': o[0], 'player': L.available_ids(s)[0]}), status=409)
 s = reveal_all(s)
-check('1巡目が終わると2巡目は順番1番から', (L.round1_done(s), L.current_leader(s)), (True, o[0]))
+check('1巡目が終わると2巡目も全員同時', (L.current_sim_round(s), L.pending_bidders(s), L.current_leader(s)), (2, o, None))
+check('同時指名は3巡目まで', L.sim_rounds(s), 3)
+losses1 = L.loss_counts(s)
+# 3チーム競合で2人外れ、外れ1位の重複は取り消したので、外れは2人が1回ずつ
+check('1巡目の外れの数', sorted(losses1.values(), reverse=True), [1, 1, 0, 0, 0, 0])
 
-print('2巡目以降（1人ずつ・巡ごとに折り返す）')
-first, second = o[0], o[1]
+def bid_round(s, plan, now=50000, rng=None):
+    """plan: リーダー → 選手 を全員分出して、めくり終える"""
+    for lid, pl in plan.items():
+        s = L.apply_action(s, 'bid', is_host=True, payload={'leader': lid, 'player': pl}, now=now, rng=rng)
+    return reveal_all(s)
+
+print('2巡目（全員同時・外れ2位）')
 pool = L.available_ids(s)
-raises('番でない人の端末からは指名できない', lambda: L.apply_action(s, 'pick', is_host=False, seat=second, payload={'player': pool[0]}), status=403)
-raises('1巡目が終わったら同時指名はできない', lambda: L.apply_action(s, 'bid', is_host=True, payload={'leader': first, 'player': pool[0]}), status=409)
-raises('古い画面からの指名は弾く', lambda: L.apply_action(s, 'pick', is_host=False, seat=first, payload={'player': pool[0], 'pick_index': 3}), status=409)
-s = L.apply_action(s, 'pick', is_host=False, seat=first, payload={'player': pool[0], 'pick_index': 6}, now=30000)
-check('本人の端末から指名でき、2巡目として入る', (s['picks'][-1]['round'], L.current_leader(s)), (2, second))
-raises('同じ人は2回指名できない', lambda: L.apply_action(s, 'pick', is_host=False, seat=second, payload={'player': pool[0]}), status=409)
-s = L.apply_action(s, 'pick', is_host=True, payload={'player': pool[1]}, now=31000)
+raises('同時指名の巡では1人ずつの指名はできない', lambda: L.apply_action(s, 'pick', is_host=True, payload={'player': pool[0]}))
+# o[3] と o[4] が pool0 で重複、ほかは別々
+s = bid_round(s, {o[0]: pool[1], o[1]: pool[2], o[2]: pool[3], o[3]: pool[0], o[4]: pool[0], o[5]: pool[4]}, rng=random.Random(2))
+ev = s['r1_events'][-1]
+check('2巡目の公開は round=2', (ev['round'], len(ev['contests'])), (2, 1))
+r2_loser = [l for l in (o[3], o[4]) if l != ev['contests'][0]['winner']][0]
+check('外れた1人が再指名（外れ2位）', L.pending_bidders(s), [r2_loser])
+s = bid_round(s, {r2_loser: L.available_ids(s)[0]})
+check('2巡目の指名は round=2 で入る', sum(1 for p in s['picks'] if p['round'] == 2), 6)
+check('次は3巡目も全員同時', (L.current_sim_round(s), L.pending_bidders(s)), (3, o))
+
+print('3巡目（全員同時）と4巡目以降（外れが多い順）')
+pool = L.available_ids(s)
+s = bid_round(s, {lid: pool[i] for i, lid in enumerate(o)})
+check('3巡目が終わると同時指名は終わり', (L.sim_done(s), L.pending_bidders(s)), (True, []))
+raises('同時指名が終わったら bid はできない', lambda: L.apply_action(s, 'bid', is_host=True, payload={'leader': o[0], 'player': L.available_ids(s)[0]}), status=409)
+losses = L.loss_counts(s)
+prio = L.priority_order(s)
+check('外れが多い順（同じならルーレット順）', prio, sorted(o, key=lambda l: (-losses[l], o.index(l))))
+check('いちばん外れたチームが4巡目の最初', L.current_leader(s), prio[0])
+first, second = prio[0], prio[1]
+raises('ペアを組む前は指名できない', lambda: L.apply_action(s, 'pick', is_host=True, payload={'player': L.available_ids(s)[0]}), status=409)
+raises('進行役でなければペアを組めない', lambda: L.apply_action(s, 'make_pairs', is_host=False), status=403)
+s = L.apply_action(s, 'make_pairs', is_host=True, now=59000, rng=random.Random(3))
+raises('ペアは1回だけ組む', lambda: L.apply_action(s, 'make_pairs', is_host=True), status=409)
+pairs = s['pairs']
+check('残り12人が6組のペアになる', sorted(len(p) for p in pairs), [2] * 6)
+check('残りの全員がどれかのペアに入る', sorted(x for p in pairs for x in p), sorted(L.available_ids(s)))
+check('どのペアも前衛・後衛の順', {tuple(L.position_of(s, x) for x in p) for p in pairs}, {('front', 'back')})
+check('ペア分けの時刻が入る', s['pairing_at'], 59000)
+# ペアの並びはくじで変わる
+other = L.apply_action(s, 'undo', is_host=True)
+check('まだ指名が無ければ、取り消すとペア分けが消える', (other['pairs'], other['pairing_at']), ([], None))
+other = L.apply_action(other, 'make_pairs', is_host=True, rng=random.Random(99))
+check('組み合わせはランダム', other['pairs'] != pairs, True)
+p0 = pairs[0]
+raises('番でない人の端末からは指名できない', lambda: L.apply_action(s, 'pick', is_host=False, seat=second, payload={'player': p0[0]}), status=403)
+raises('古い画面からの指名は弾く', lambda: L.apply_action(s, 'pick', is_host=False, seat=first, payload={'player': p0[0], 'pick_index': 3}), status=409)
+raises('ペアに入っていない人は指名できない', lambda: L.apply_action(s, 'pick', is_host=False, seat=first, payload={'player': first}), status=409)
+# ペアのどちらのIDを渡しても、そのペアの2人が入る
+s = L.apply_action(s, 'pick', is_host=False, seat=first, payload={'player': p0[1], 'pick_index': 18}, now=60000)
+last2 = s['picks'][-2:]
+check('ペアの2人が同じ番として4巡目に入る', [(p['player'], p['leader'], p['round'], p['turn']) for p in last2], [(p0[0], first, 4, 0), (p0[1], first, 4, 0)])
+check('次は2番目のチーム', L.current_leader(s), second)
+raises('指名済みのペアは指名できない', lambda: L.apply_action(s, 'pick', is_host=False, seat=second, payload={'player': p0[0]}), status=409)
+s = L.apply_action(s, 'pick', is_host=True, payload=pair_ids(s), now=61000)
 check('進行役は代わりに指名できる', s['picks'][-1]['leader'], second)
 s = L.apply_action(s, 'undo', is_host=True)
-check('取り消すと2番の番に戻る', (len(s['picks']), L.current_leader(s)), (7, second))
+check('取り消すとペアの2人とも戻り、同じ番に戻る', (len(s['picks']), L.current_leader(s), len(L.open_pairs(s))), (20, second, 5))
+turn_leaders = []
 while s['phase'] == 'drafting':
-    s = L.apply_action(s, 'pick', is_host=True, payload={'player': L.available_ids(s)[0]}, now=40000)
+    turn_leaders.append(L.current_leader(s))
+    s = L.apply_action(s, 'pick', is_host=True, payload=pair_ids(s), now=70000)
 check('30人指名で終わる', (s['phase'], len(s['picks'])), ('done', 30))
-check('最後は5巡目', s['picks'][-1]['round'], 5)
-check('2巡目は順番どおり', [p['leader'] for p in s['picks'][6:12]], o)
-check('3巡目は逆順', [p['leader'] for p in s['picks'][12:18]], o[::-1])
-check('4巡目はまた順番どおり', [p['leader'] for p in s['picks'][18:24]], o)
-check('6チームとも5人', [len(t['members']) for t in L.teams_of(s)], [5] * 6)
+check('番は外れが多い順にまわる', turn_leaders, prio[1:6])
+check('6チームとも5人', [len(t['members']) for t in L.teams_of(s)], [5, 5, 5, 5, 5, 5])
 s = L.apply_action(s, 'undo', is_host=True)
-check('確定後も取り消せる', (s['phase'], len(s['picks']), s['done_at']), ('drafting', 29, None))
+check('確定後も取り消せる', (s['phase'], s['done_at']), ('drafting', None))
 
-print('人数が割り切れないとき')
-s = to_draft(join_all(L.new_state('', 6), 32), rng)
-for i, lid in enumerate(s['order']):
-    s = L.apply_action(s, 'bid', is_host=True, payload={'leader': lid, 'player': L.available_ids(s)[i]})
-s = reveal_all(s)
+print('前衛・後衛の数がそろわないとき')
+s = to_draft(join_all(L.new_state('', 2), 13, ['back'] * 3 + ['front'] * 10), rng)
+o = s['order']
+for r in range(1, 4):
+    av = L.available_ids(s)
+    s = bid_round(s, {lid: av[i] for i, lid in enumerate(o)})
+s = L.apply_action(s, 'make_pairs', is_host=True, rng=random.Random(1))
+avail = L.available_ids(s)
+n_back = sum(1 for a in avail if L.position_of(s, a) == 'back')
+kinds = sorted(tuple(L.position_of(s, x) for x in p) for p in s['pairs'])
+check('後衛の数だけ前衛・後衛のペアができ、余りは前衛どうし・最後は1人', kinds,
+      sorted([('front', 'back')] * n_back + [('front', 'front')] * ((len(avail) - 2 * n_back) // 2) + [('front',)] * ((len(avail) - 2 * n_back) % 2)))
 while s['phase'] == 'drafting':
-    s = L.apply_action(s, 'pick', is_host=True, payload={'player': L.available_ids(s)[0]})
-check('26人を配って終わる', len(s['picks']), 26)
-check('5巡目は逆順なので、後ろの順番の2チームが1人多い', [len(t['members']) for t in L.teams_of(s)], [4, 4, 4, 4, 5, 5])
+    s = L.apply_action(s, 'pick', is_host=True, payload=pair_ids(s))
+check('全員配って終わる', (s['phase'], len(s['picks'])), ('done', 11))
 
-print('リーダーと同じ人数しかいないとき')
+print('人数が割り切れないとき（必ずペアで取る）')
+s = to_draft(join_all(L.new_state('', 6), 31), rng)
+o = s['order']
+for r in range(1, 4):
+    av = L.available_ids(s)
+    s = bid_round(s, {lid: av[i] for i, lid in enumerate(o)})
+check('残り7人', len(L.available_ids(s)), 7)
+s = L.apply_action(s, 'make_pairs', is_host=True, rng=random.Random(2))
+check('3組のペアと1人', sorted(len(p) for p in s['pairs']), [1, 2, 2, 2])
+while s['phase'] == 'drafting':
+    s = L.apply_action(s, 'pick', is_host=True, payload=pair_ids(s))
+check('25人を配って終わる', len(s['picks']), 25)
+
+print('リーダーと同じ人数しかいないとき（同時指名は1巡だけ）')
 s = to_draft(join_all(L.new_state('', 2), 4), rng)
 av = L.available_ids(s)
 s = L.apply_action(s, 'bid', is_host=True, payload={'leader': s['order'][0], 'player': av[0]}, now=1)
 s = L.apply_action(s, 'bid', is_host=True, payload={'leader': s['order'][1], 'player': av[1]}, now=1)
+check('同時指名は1巡だけ', L.sim_rounds(s), 1)
 check('1巡目の公開で終わる', (s['phase'], s['done_at']), ('done', 1))
 s = reveal_all(s)
 check('終わったあとも最後までめくれる', L.reveal_pending(s), False)
@@ -252,7 +327,7 @@ check('参加者と合言葉は残る', (len(s['participants']), len(s['seats'])
 
 print('前の版で作ったドラフト')
 old = {k: v for k, v in join_all(L.new_state('', 6), 3).items() if k not in ('seats', 'next_pid')}
-old = L.apply_action(old, 'join', is_host=False, payload={'name': '新人', 'token': 'tn'})
+old = L.apply_action(old, 'join', is_host=False, payload={'name': '新人', 'token': 'tn', 'position': 'front'})
 check('seats が無くても参加でき、IDが重ならない', old['participants'][-1]['id'], 'p4')
 
 if _failures:

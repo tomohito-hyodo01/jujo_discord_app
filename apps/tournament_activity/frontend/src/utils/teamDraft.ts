@@ -10,21 +10,31 @@ export function isTeamDraftPath(pathname: string): boolean {
 
 export type DraftPhase = 'lobby' | 'leader_lottery' | 'order_roulette' | 'drafting' | 'done'
 
+export type Position = 'front' | 'back'
+
+export const POSITION_LABEL: Record<Position, string> = { front: '前衛', back: '後衛' }
+
 export interface DraftParticipant {
   id: string
   name: string
+  /** 前衛・後衛。前の版で参加した人は無い（どちらとしても扱う） */
+  position?: Position | null
 }
 
 export interface DraftPick {
   leader: string
   player: string
   round: number
+  /** 4巡目以降の番の通し番号（0から）。ペアの2人は同じ値 */
+  turn?: number
   at: number
 }
 
-/** 1巡目の一斉公開1回分。被った選手（contests）はくじで交渉権が決まった */
+/** 同時指名（1〜3巡目）の一斉公開1回分。被った選手（contests）はくじで交渉権が決まった */
 export interface R1Event {
   attempt: number
+  /** 何巡目の同時指名か（古いドラフトには無いので、そのときは1巡目） */
+  round?: number
   at: number
   bids: { leader: string; player: string }[]
   contests: { player: string; leaders: string[]; winner: string }[]
@@ -53,6 +63,10 @@ export interface DraftState {
   /** 1巡目で指名を済ませたリーダー（中身は一斉公開まで返ってこない） */
   bid_leaders: string[]
   r1_events: R1Event[]
+  /** 4巡目以降に指名するペア（進行役がランダムに組む。前衛を先に並べる。余りは1人の組） */
+  pairs?: string[][]
+  /** ペアを組んだ時刻。ここからシャッフルの演出が流れる */
+  pairing_at?: number | null
   draft_started_at: number | null
   done_at: number | null
 }
@@ -115,8 +129,8 @@ export function rouletteEndsAt(s: DraftState): number {
 export function announceStartsAt(s: DraftState): number {
   const last = s.picks[s.picks.length - 1]
   const ev = s.r1_events?.[s.r1_events.length - 1]
-  // 1巡目の公開で終わったとき（参加者が少ないとき）は、その演出が終わってから
-  if (last && last.round === 1 && ev) return r1EventEndsAt(ev)
+  // 同時指名の公開で終わったとき（参加者が少ないとき）は、その演出が終わってから
+  if (last && last.round <= simRounds(s) && ev) return r1EventEndsAt(ev)
   return (s.done_at ?? 0) + PICK_REVEAL_MS
 }
 
@@ -124,42 +138,133 @@ export function totalPicks(s: DraftState): number {
   return s.participants.length - s.team_count
 }
 
+/** 全部で何巡になるか。4巡目以降はペア（2人）を1回の番で取るので、その分少なくなる */
 export function totalRounds(s: DraftState): number {
-  return Math.ceil(totalPicks(s) / s.team_count)
+  const n = simRounds(s)
+  const restAfterSim = totalPicks(s) - n * s.team_count
+  if (restAfterSim <= 0) return n
+  let turns: number
+  if (s.pairs?.length) {
+    turns = turnsTaken(s) + openPairs(s).length
+  } else {
+    turns = Math.ceil(restAfterSim / 2)
+  }
+  return n + Math.ceil(turns / s.team_count)
 }
 
-export function round1Done(s: DraftState): boolean {
-  return s.picks.filter(p => p.round === 1).length >= s.team_count
+// 全リーダーが同時に指名する巡の数（サーバーの SIM_ROUNDS と揃える）
+export const SIM_ROUNDS = 3
+
+/** 同時指名にする巡の数。全チームが1人ずつ指名できる巡だけ */
+export function simRounds(s: DraftState): number {
+  return Math.min(SIM_ROUNDS, Math.floor(totalPicks(s) / s.team_count))
 }
 
-/** 1巡目の指名がまだ決まっていないリーダー（指名順の並び） */
+/** いま同時指名をしている巡（1から）。同時指名の巡が全部終わっていれば null */
+export function currentSimRound(s: DraftState): number | null {
+  for (let r = 1; r <= simRounds(s); r++) {
+    if (s.picks.filter(p => p.round === r).length < s.team_count) return r
+  }
+  return null
+}
+
+export function simDone(s: DraftState): boolean {
+  return currentSimRound(s) === null
+}
+
+/** いまの同時指名の巡で、指名がまだ決まっていないリーダー（指名順の並び） */
 export function pendingBidders(s: DraftState): string[] {
-  const done = new Set(s.picks.filter(p => p.round === 1).map(p => p.leader))
+  const r = currentSimRound(s)
+  if (r === null) return []
+  const done = new Set(s.picks.filter(p => p.round === r).map(p => p.leader))
   return (s.order.length ? s.order : s.leaders).filter(l => !done.has(l))
 }
 
-/** 2巡目以降の k 番目（0から）の指名をするリーダー。偶数巡は順番どおり、奇数巡は逆順 */
-export function sequentialLeader(s: DraftState, k: number): string {
-  const T = s.team_count
-  const round = 2 + Math.floor(k / T)
-  const pos = k % T
-  return round % 2 === 0 ? s.order[pos] : s.order[T - 1 - pos]
+/** 同時指名のくじで外れた回数（リーダーごと） */
+export function lossCounts(s: DraftState): Map<string, number> {
+  const counts = new Map<string, number>(s.leaders.map(l => [l, 0]))
+  for (const e of s.r1_events ?? []) {
+    for (const c of e.contests) {
+      for (const l of c.leaders) if (l !== c.winner) counts.set(l, (counts.get(l) ?? 0) + 1)
+    }
+  }
+  return counts
 }
 
-/** 2巡目以降で、いま指名する番のリーダー（1巡目の間は null） */
+/** 1人ずつ指名する巡の順番。外れが多いチームから、同じならルーレットの順 */
+export function priorityOrder(s: DraftState): string[] {
+  const losses = lossCounts(s)
+  const order = s.order.length ? s.order : s.leaders
+  return [...order].sort((a, b) => (losses.get(b) ?? 0) - (losses.get(a) ?? 0) || order.indexOf(a) - order.indexOf(b))
+}
+
+/** 同時指名のあとの k 番目（0から）の指名をするリーダー。毎巡同じ順番 */
+export function sequentialLeader(s: DraftState, k: number): string {
+  const prio = priorityOrder(s)
+  return prio[k % prio.length]
+}
+
+/** 同時指名のあとの指名（4巡目以降） */
+export function seqPicks(s: DraftState): DraftPick[] {
+  const n = simRounds(s)
+  return s.picks.filter(p => p.round > n)
+}
+
+/** 同時指名のあとに済んだ番の数（ペアは2人で1回。サーバーの turns_taken と揃える） */
+export function turnsTaken(s: DraftState): number {
+  return new Set(seqPicks(s).map((p, i) => (p.turn ?? `old-${i}`))).size
+}
+
+/** 4巡目以降で、いま指名する番のリーダー（同時指名の間は null） */
 export function currentLeader(s: DraftState): string | null {
   if (s.phase !== 'drafting' || s.order.length === 0) return null
-  if (s.picks.length >= totalPicks(s) || !round1Done(s)) return null
-  return sequentialLeader(s, s.picks.length - s.team_count)
+  if (s.picks.length >= totalPicks(s) || !simDone(s)) return null
+  return sequentialLeader(s, turnsTaken(s))
 }
 
-/** チームごとの最終的な人数（リーダー以外）。折り返しがあるので順番だけでは決まらない */
+export function positionOf(s: DraftState, pid: string): Position | null {
+  return s.participants.find(p => p.id === pid)?.position ?? null
+}
+
+/** まだ指名されていないペア */
+export function openPairs(s: DraftState): string[][] {
+  const taken = new Set(s.picks.map(p => p.player))
+  return (s.pairs ?? []).filter(pair => !pair.some(id => taken.has(id)))
+}
+
+// ペア分けの演出: しばらく全員の名前を高速でシャッフルし、1組ずつ止めていく
+export const PAIR_SHUFFLE_MS = 1600
+export const PAIR_SETTLE_STEP_MS = 380
+export const PAIR_HOLD_MS = 2600
+
+/** ペア分けの演出が終わる時刻（ペアがまだ無ければ null） */
+export function pairingEndsAt(s: DraftState): number | null {
+  if (!s.pairing_at || !s.pairs?.length) return null
+  return s.pairing_at + PAIR_SHUFFLE_MS + s.pairs.length * PAIR_SETTLE_STEP_MS + PAIR_HOLD_MS
+}
+
+/**
+ * チームごとの最終的な人数（リーダー以外）の見込み。
+ * 4巡目以降は、残りのペアを2人の組から順に、外れが多い順の番で取るとして数える。
+ */
 export function slotCounts(s: DraftState): Map<string, number> {
-  const counts = new Map<string, number>(s.order.map(l => [l, 1]))
-  for (let k = 0; k < totalPicks(s) - s.team_count; k++) {
-    const l = sequentialLeader(s, k)
-    counts.set(l, (counts.get(l) ?? 0) + 1)
+  const counts = new Map<string, number>(s.order.map(l => [l, s.picks.filter(p => p.leader === l).length]))
+  if (!simDone(s)) {
+    for (const l of s.order) counts.set(l, simRounds(s))
+    return counts
   }
+  let sizes: number[]
+  if (s.pairs?.length) {
+    sizes = openPairs(s).map(p => p.length).sort((a, b) => b - a)
+  } else {
+    // ペアを組む前は、残りの人数を2人ずつ（最後に1人余れば1人）として数える
+    const rest = totalPicks(s) - s.picks.length
+    sizes = [...Array(Math.floor(rest / 2)).fill(2), ...(rest % 2 ? [1] : [])]
+  }
+  sizes.forEach((size, i) => {
+    const l = sequentialLeader(s, turnsTaken(s) + i)
+    counts.set(l, (counts.get(l) ?? 0) + size)
+  })
   return counts
 }
 
