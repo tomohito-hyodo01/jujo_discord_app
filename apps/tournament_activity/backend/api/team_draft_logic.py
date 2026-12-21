@@ -452,6 +452,19 @@ def apply_action(
         s['preset_pairs'] = [pp for pp in s['preset_pairs'] if pid not in pp]
         return s
 
+    if action == 'rename_player':
+        # 参加者の名前を変える。本人の端末か進行役。どの段階でも変えられる
+        pid = payload.get('player')
+        if not is_host and seat != pid:
+            raise DraftError('自分の名前だけ変えられます', status=403)
+        if not any(p['id'] == pid for p in s['participants']):
+            raise DraftError('その参加者は見つかりません', status=404)
+        name = clean_name(payload.get('name'))
+        if any(p['name'] == name and p['id'] != pid for p in s['participants']):
+            raise DraftError(f'「{name}」さんはもう参加しています', status=409)
+        s['participants'] = [{**p, 'name': name} if p['id'] == pid else p for p in s['participants']]
+        return s
+
     if action == 'set_position':
         # 前衛・後衛を変える。本人の端末か進行役だけ。ペアを組む前の受付中だけ
         require_lobby('前衛・後衛を変えられるのは、くじ引きを始める前だけです')

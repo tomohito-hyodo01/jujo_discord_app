@@ -733,3 +733,13 @@
   padding: 5px 12px; font-size: 14px; cursor: pointer; font-family: inherit;
 }
 .td-preset-chip-on { background: #facc15; color: #111827; border-color: #facc15; font-weight: 800; }
+
+/* 参加者の名前を変える */
+.td-name-edit { padding: 1px 5px; font-size: 12px; flex-shrink: 0; }
+.td-name-editor { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.td-name-editor input {
+  flex: 1; min-width: 90px; padding: 3px 6px; border-radius: 6px; border: 1px solid #475569;
+  background: #0b1220; color: #f1f5f9; font-size: 14px; font-family: inherit;
+}
+.td-mini-ok { background: #facc15; color: #111827; border-color: #facc15; font-weight: 700; }
+.td-name-error { width: 100%; font-size: 12px; margin: 0; }
