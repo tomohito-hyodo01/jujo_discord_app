@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { hostKey, seatKey } from '../../utils/teamDraft'
-import { apiUrl } from './useDraft'
+import { apiUrl, checkPortalAdmin, claimHostToken } from './useDraft'
 import DraftRoom from './DraftRoom'
 import './teamDraft.css'
 
@@ -72,27 +72,35 @@ export default function TeamDraftPage() {
 
 /**
  * 「最近のドラフト」の1行。この端末が進行役のドラフトは進行役の画面で開き、削除もできる。
- * ほかの人が作ったドラフトは参加者の画面で開くだけ（削除ボタンは出さない）。
+ * ポータルの管理者は、ほかの人が作ったドラフトも進行役として開き、削除できる。
+ * それ以外の人には、ほかの人のドラフトは参加者の画面で開くだけ（削除ボタンは出さない）。
  */
-function RecentRow({ draft, onOpen, onDeleted }: {
+function RecentRow({ draft, isAdmin, onOpen, onDeleted }: {
   draft: RecentDraft
+  isAdmin: boolean
   onOpen: (id: string, admin: boolean) => void
   onDeleted: () => void
 }) {
   const hostToken = localStorage.getItem(hostKey(draft.id))
+  const canHost = !!hostToken || isAdmin
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   const remove = async () => {
-    if (!hostToken) return
+    if (!canHost) return
     setBusy(true)
     setError('')
     try {
+      const token = hostToken ?? await claimHostToken(draft.id)
+      if (!token) {
+        setError('削除できませんでした（管理者の確認に失敗しました）')
+        return
+      }
       const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(draft.id)}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ host_token: hostToken }),
+        body: JSON.stringify({ host_token: token }),
       })
       if (!res.ok && res.status !== 404) {
         const data = await res.json().catch(() => ({}))
@@ -112,14 +120,14 @@ function RecentRow({ draft, onOpen, onDeleted }: {
   return (
     <div className="td-recent-item">
       <div className="td-recent-line">
-        <button className="td-recent-row" onClick={() => onOpen(draft.id, !!hostToken)}>
+        <button className="td-recent-row" onClick={() => onOpen(draft.id, canHost)}>
           <span>{draft.title}{hostToken && <span className="td-recent-mine">進行役</span>}</span>
           <span className="td-hint">
             {draft.participant_count}人・{PHASE_LABEL[draft.phase] ?? draft.phase}
             {draft.created_at ? `・${draft.created_at.slice(5, 16).replace('T', ' ')}` : ''}
           </span>
         </button>
-        {hostToken && !confirming && (
+        {canHost && !confirming && (
           <button className="td-mini td-mini-danger td-recent-delete" onClick={() => setConfirming(true)}>削除</button>
         )}
       </div>
@@ -218,8 +226,10 @@ function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }
   const [teamCount, setTeamCount] = useState(6)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const [isAdmin, setIsAdmin] = useState(false)
 
   useEffect(() => {
+    checkPortalAdmin().then(setIsAdmin)
     fetch(`${apiUrl}/api/team-draft/recent`)
       .then(r => (r.ok ? r.json() : { drafts: [] }))
       .then(data => setRecent(data.drafts ?? []))
@@ -264,6 +274,7 @@ function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }
             <RecentRow
               key={d.id}
               draft={d}
+              isAdmin={isAdmin}
               onOpen={onOpen}
               onDeleted={() => setRecent(prev => prev.filter(x => x.id !== d.id))}
             />

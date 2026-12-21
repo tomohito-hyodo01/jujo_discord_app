@@ -68,6 +68,36 @@ export default function NameInput({ submitLabel, placeholder = '名前（例: �
   )
 }
 
+/**
+ * 参加済みの人の前衛・後衛を切り替えるボタン（いま選ばれている方が光る）。
+ * small は進行役の一覧の行に並べる小さい版。
+ */
+export function PositionSwitch({ position, disabled, small, onChange }: {
+  position?: Position | null
+  disabled?: boolean
+  small?: boolean
+  onChange: (position: Position) => void
+}) {
+  return (
+    <div className={`td-position-pick ${small ? 'td-position-small' : ''}`} role="radiogroup" aria-label="ポジション">
+      {(['front', 'back'] as Position[]).map(pos => (
+        <button
+          key={pos}
+          type="button"
+          role="radio"
+          aria-checked={position === pos}
+          disabled={disabled}
+          className={`td-position-btn td-position-${pos} ${position === pos ? 'td-position-on' : ''}`}
+          onClick={() => { if (position !== pos) onChange(pos) }}
+        >
+          {small ? (pos === 'front' ? '前' : '後') : <>{position === pos && '✓ '}{POSITION_LABEL[pos]}</>}
+        </button>
+      ))}
+      {!position && !small && <span className="td-position-hint">前衛か後衛を選んでください</span>}
+    </div>
+  )
+}
+
 /** 名前の横に出す前衛・後衛の小さな印 */
 export function PositionTag({ position }: { position?: Position | null }) {
   if (!position) return null

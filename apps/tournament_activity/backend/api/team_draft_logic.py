@@ -404,6 +404,18 @@ def apply_action(
         _remove_participant(s, payload.get('player'))
         return s
 
+    if action == 'set_position':
+        # 前衛・後衛を変える。本人の端末か進行役だけ。ペアを組む前の受付中だけ
+        require_lobby('前衛・後衛を変えられるのは、くじ引きを始める前だけです')
+        pid = payload.get('player')
+        if not is_host and seat != pid:
+            raise DraftError('自分の前衛・後衛だけ変えられます', status=403)
+        if not any(p['id'] == pid for p in s['participants']):
+            raise DraftError('その参加者は見つかりません', status=404)
+        position = clean_position(payload.get('position'))
+        s['participants'] = [{**p, 'position': position} if p['id'] == pid else p for p in s['participants']]
+        return s
+
     if action == 'set_candidate':
         require_host()
         require_lobby('リーダー候補を変えられるのは、くじ引きを始める前だけです')

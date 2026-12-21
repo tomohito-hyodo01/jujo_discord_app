@@ -622,3 +622,6 @@
 .td-pair-spinning .td-pair-member { color: #94a3b8; }
 .td-pair-settled { border-color: #fde047; box-shadow: 0 0 16px #fde04766; background: #1e1b10; }
 .td-pair-inner { width: min(92vw, 820px); }
+
+.td-position-small { margin-top: 0; gap: 4px; margin-left: auto; margin-right: 6px; }
+.td-position-small .td-position-btn { min-width: 0; padding: 3px 8px; font-size: 12px; border-radius: 7px; }
