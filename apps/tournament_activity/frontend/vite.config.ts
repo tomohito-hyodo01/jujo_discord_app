@@ -10,7 +10,7 @@ import { resolve } from 'path'
 // あるが dist/ には入らないためデプロイされず、/guest-register は 404 になっていた。
 //
 // index.html のアセット参照は絶対パス（/assets/...）なので、同じ内容をサブディレクトリに
-// 置けばそのURLでもアプリが起動する。ログイン不要のページ（登録・使い方）用にコピーを出力する。
+// 置けばそのURLでもアプリが起動する。ログイン不要のページ（登録・使い方・チーム分け）用にコピーを出力する。
 // 追加のパスを公開するときは routes に足す。
 function copyHtmlForRoutes(routes: string[]): Plugin {
   let outDir = ''
@@ -31,7 +31,7 @@ function copyHtmlForRoutes(routes: string[]): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), copyHtmlForRoutes(['guest-register', 'manual'])],
+  plugins: [react(), copyHtmlForRoutes(['guest-register', 'manual', 'team-draft'])],
   server: {
     port: 3000,
     proxy: {

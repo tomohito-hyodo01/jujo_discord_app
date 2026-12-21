@@ -7,6 +7,8 @@ import GuestPlayerRegistration from './components/GuestPlayerRegistration'
 import ManualPage from './components/ManualPage'
 import { isGuestRegisterPath } from './utils/guestRegister'
 import { isManualPath } from './utils/manual'
+import TeamDraftPage from './components/teamDraft/TeamDraftPage'
+import { isTeamDraftPath } from './utils/teamDraft'
 import type { UserPermissionInfo } from './utils/permissions'
 import { getProfileIssues } from './utils/playerValidation'
 
@@ -57,6 +59,10 @@ function App() {
   // ログイン不要の使い方ページ
   if (isManualPath(window.location.pathname)) {
     return <ManualPage />
+  }
+  // ログイン不要のチーム分けドラフト（URLを共有して全員で見る）
+  if (isTeamDraftPath(window.location.pathname)) {
+    return <TeamDraftPage />
   }
   const authCode = urlParams.get('code')
   const sessionId = urlParams.get('session')
