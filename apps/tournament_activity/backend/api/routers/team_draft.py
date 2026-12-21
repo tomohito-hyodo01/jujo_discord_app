@@ -108,6 +108,7 @@ class ActionBody(BaseModel):
     name: Optional[str] = None       # join / add
     player: Optional[str] = None     # pick / remove / set_candidate
     position: Optional[str] = None   # join / add（'front' 前衛 / 'back' 後衛）
+    player2: Optional[str] = None    # add_preset_pair（ペアのもう1人）
     on: Optional[bool] = None        # set_candidate
     pick_index: Optional[int] = None
     leader: Optional[str] = None     # bid（進行役が代わりに指名するとき）

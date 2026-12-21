@@ -101,6 +101,8 @@ def new_state(title: Optional[str], team_count: int) -> Dict[str, Any]:
         'leader_candidates': [],
         'seats': {},
         'next_pid': 1,
+        # 進行役が事前に決めておくペア。2人とも最後まで残っていれば（余ったら）ペアにする
+        'preset_pairs': [],
     }
     _clear_results(state)
     return state
@@ -147,6 +149,7 @@ def _remove_participant(s: Dict[str, Any], pid: Any) -> None:
     s['participants'] = [p for p in s['participants'] if p['id'] != pid]
     s['leader_candidates'] = [c for c in s['leader_candidates'] if c != pid]
     s['seats'] = {k: v for k, v in s['seats'].items() if k != pid}
+    s['preset_pairs'] = [pp for pp in s.get('preset_pairs', []) if pid not in pp]
 
 
 def _clear_results(state: Dict[str, Any]) -> None:
@@ -248,8 +251,12 @@ def make_pairs(state: Dict[str, Any], rng: random.Random) -> List[List[str]]:
 
     前衛と後衛をそれぞれ混ぜて組み、足りない側はポジション未設定の人で埋める。
     それでも余った人は同じポジションどうしで組み、最後に1人残ればその人だけの組にする。
+    進行役が事前に決めたペアは、2人とも残っていればそのまま使う（片方が指名済みなら使わない）。
     """
     avail = available_ids(state)
+    presets = [list(pp) for pp in state.get('preset_pairs', []) if pp[0] in avail and pp[1] in avail]
+    fixed = {pid for pp in presets for pid in pp}
+    avail = [a for a in avail if a not in fixed]
     fronts = [a for a in avail if position_of(state, a) == 'front']
     backs = [a for a in avail if position_of(state, a) == 'back']
     free = [a for a in avail if position_of(state, a) not in ('front', 'back')]
@@ -267,6 +274,9 @@ def make_pairs(state: Dict[str, Any], rng: random.Random) -> List[List[str]]:
         pairs.append([rest.pop(), rest.pop()])
     if rest:
         pairs.append([rest.pop()])
+    for a, b in presets:
+        # 前衛を先に並べる（画面の並びと揃える）
+        pairs.append([b, a] if position_of(state, a) == 'back' or position_of(state, b) == 'front' else [a, b])
     rng.shuffle(pairs)
     return pairs
 
@@ -362,6 +372,8 @@ def apply_action(
     # ペア指名ができる前のドラフトには pairs が無いので補う
     s.setdefault('pairs', [])
     s.setdefault('pairing_at', None)
+    s.setdefault('preset_pairs', [])
+    s['preset_pairs'] = [list(pp) for pp in s['preset_pairs']]
     s['pairs'] = [list(p) for p in s['pairs']]
     s['r1_events'] = [{**e, 'steps': list(e.get('steps', [])), 'round': e.get('round', 1)} for e in s['r1_events']]
     if 'next_pid' not in s:
@@ -416,6 +428,28 @@ def apply_action(
             ({**p, 'photo': int(photo)} if photo else {k: v for k, v in p.items() if k != 'photo'}) if p['id'] == pid else p
             for p in s['participants']
         ]
+        return s
+
+    if action == 'add_preset_pair':
+        # 事前に決めておくペア。ランダムでペアを組む前ならいつでも登録できる
+        require_host()
+        if s['pairs']:
+            raise DraftError('ペアはもう組みました')
+        a, b = payload.get('player'), payload.get('player2')
+        ids = {p['id'] for p in s['participants']}
+        if a not in ids or b not in ids:
+            raise DraftError('その参加者は見つかりません', status=404)
+        if a == b:
+            raise DraftError('別の2人を選んでください')
+        if any(a in pp or b in pp for pp in s['preset_pairs']):
+            raise DraftError('その人はもうほかのペアに入っています', status=409)
+        s['preset_pairs'] = s['preset_pairs'] + [[a, b]]
+        return s
+
+    if action == 'remove_preset_pair':
+        require_host()
+        pid = payload.get('player')
+        s['preset_pairs'] = [pp for pp in s['preset_pairs'] if pid not in pp]
         return s
 
     if action == 'set_position':
