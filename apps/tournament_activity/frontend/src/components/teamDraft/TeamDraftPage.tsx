@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { hostKey } from '../../utils/teamDraft'
+import { hostKey, seatKey } from '../../utils/teamDraft'
 import { apiUrl } from './useDraft'
 import DraftRoom from './DraftRoom'
 import './teamDraft.css'
@@ -70,6 +70,71 @@ export default function TeamDraftPage() {
   )
 }
 
+/**
+ * 「最近のドラフト」の1行。この端末が進行役のドラフトは進行役の画面で開き、削除もできる。
+ * ほかの人が作ったドラフトは参加者の画面で開くだけ（削除ボタンは出さない）。
+ */
+function RecentRow({ draft, onOpen, onDeleted }: {
+  draft: RecentDraft
+  onOpen: (id: string, admin: boolean) => void
+  onDeleted: () => void
+}) {
+  const hostToken = localStorage.getItem(hostKey(draft.id))
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const remove = async () => {
+    if (!hostToken) return
+    setBusy(true)
+    setError('')
+    try {
+      const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(draft.id)}`, {
+        method: 'DELETE', headers: { 'X-Host-Token': hostToken },
+      })
+      if (!res.ok && res.status !== 404) {
+        const data = await res.json().catch(() => ({}))
+        setError(typeof data.detail === 'string' ? data.detail : '削除できませんでした')
+        return
+      }
+      localStorage.removeItem(hostKey(draft.id))
+      localStorage.removeItem(seatKey(draft.id))
+      onDeleted()
+    } catch {
+      setError('通信に失敗しました。もう一度お試しください')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="td-recent-item">
+      <div className="td-recent-line">
+        <button className="td-recent-row" onClick={() => onOpen(draft.id, !!hostToken)}>
+          <span>{draft.title}{hostToken && <span className="td-recent-mine">進行役</span>}</span>
+          <span className="td-hint">
+            {draft.participant_count}人・{PHASE_LABEL[draft.phase] ?? draft.phase}
+            {draft.created_at ? `・${draft.created_at.slice(5, 16).replace('T', ' ')}` : ''}
+          </span>
+        </button>
+        {hostToken && !confirming && (
+          <button className="td-mini td-mini-danger td-recent-delete" onClick={() => setConfirming(true)}>削除</button>
+        )}
+      </div>
+      {confirming && (
+        <div className="td-confirm" style={{ marginTop: 6 }}>
+          <span>「{draft.title}」を削除しますか？参加者・抽選・指名の結果がすべて消え、元に戻せません。</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => setConfirming(false)}>やめる</button>
+            <button className="td-btn td-btn-danger" disabled={busy} onClick={remove}>はい</button>
+          </div>
+        </div>
+      )}
+      {error && <div className="td-error">{error}</div>}
+    </div>
+  )
+}
+
 function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }) {
   const [recent, setRecent] = useState<RecentDraft[]>([])
   const [title, setTitle] = useState('団体戦チーム分け')
@@ -119,11 +184,12 @@ function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }
         <div className="td-recent">
           <div className="td-pool-head">最近のドラフト</div>
           {recent.map(d => (
-            // この端末が進行役のドラフトは進行役の画面で、ほかは参加者の画面で開く
-            <button key={d.id} className="td-recent-row" onClick={() => onOpen(d.id, !!localStorage.getItem(hostKey(d.id)))}>
-              <span>{d.title}</span>
-              <span className="td-hint">{d.participant_count}人・{PHASE_LABEL[d.phase] ?? d.phase}{d.created_at ? `・${d.created_at.slice(5, 16).replace('T', ' ')}` : ''}</span>
-            </button>
+            <RecentRow
+              key={d.id}
+              draft={d}
+              onOpen={onOpen}
+              onDeleted={() => setRecent(prev => prev.filter(x => x.id !== d.id))}
+            />
           ))}
         </div>
       )}
