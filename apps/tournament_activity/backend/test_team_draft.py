@@ -58,6 +58,32 @@ def join_all(state, count):
     return state
 
 
+def lottery_all(s):
+    """進行役がリーダー抽選を最後まで進める"""
+    while len(s['lottery_steps']) < s['team_count']:
+        s = L.apply_action(s, 'next_lottery', is_host=True)
+    return s
+
+
+def roulette_all(s):
+    while len(s['roulette_steps']) < s['team_count'] - 1:
+        s = L.apply_action(s, 'next_roulette', is_host=True)
+    return s
+
+
+def reveal_all(s):
+    """進行役が1巡目の一斉公開を最後までめくる"""
+    while L.reveal_pending(s):
+        s = L.apply_action(s, 'next_reveal', is_host=True)
+    return s
+
+
+def to_draft(s, rng):
+    s = lottery_all(L.apply_action(s, 'start_lottery', is_host=True, rng=rng))
+    s = roulette_all(L.apply_action(s, 'start_roulette', is_host=True, rng=rng))
+    return L.apply_action(s, 'start_draft', is_host=True)
+
+
 print('作成と参加受付')
 s = L.new_state('', 6)
 check('参加者0人で作れる', (s['phase'], s['participants'], s['title']), ('lobby', [], 'チーム分けドラフト'))
@@ -108,8 +134,20 @@ check('リーダーは6人で重複なし', len(set(s['leaders'])), 6)
 check('演出の開始は少し後', s['leader_lottery_at'], 1000 + L.START_DELAY_MS)
 raises('抽選が始まったら参加できない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': '遅刻', 'token': 'x'}))
 raises('抽選が始まったら参加をやめられない', lambda: L.apply_action(s, 'leave', is_host=False, seat='p1'))
+check('1人目はすぐ回す', s['lottery_steps'], [1000 + L.START_DELAY_MS])
+raises('抽選が終わる前はルーレットに進めない', lambda: L.apply_action(s, 'start_roulette', is_host=True, rng=rng))
+raises('参加者は抽選を進められない', lambda: L.apply_action(s, 'next_lottery', is_host=False), status=403)
+raises('二重に押しても2人分は進まない', lambda: L.apply_action(s, 'next_lottery', is_host=True, payload={'step': 2}), status=409)
+s = L.apply_action(s, 'next_lottery', is_host=True, payload={'step': 1}, now=9000)
+check('2人目は押した少し後に回す', s['lottery_steps'][-1], 9000 + L.STEP_DELAY_MS)
+s = lottery_all(s)
+raises('6人そろったらもう回せない', lambda: L.apply_action(s, 'next_lottery', is_host=True), status=409)
 s = L.apply_action(s, 'start_roulette', is_host=True, now=2000, rng=rng)
 check('順番はリーダー6人の並べ替え', sorted(s['order']), sorted(s['leaders']))
+raises('ルーレットが終わる前はドラフトを始められない', lambda: L.apply_action(s, 'start_draft', is_host=True))
+s = roulette_all(s)
+check('ルーレットは5回（最後の1人は回さない）', len(s['roulette_steps']), 5)
+raises('5回回したらもう回せない', lambda: L.apply_action(s, 'next_roulette', is_host=True), status=409)
 s = L.apply_action(s, 'start_draft', is_host=True, now=3000)
 check('1巡目は同時指名なので、番のリーダーはいない', L.current_leader(s), None)
 check('1巡目はリーダー全員が指名する', L.pending_bidders(s), s['order'])
@@ -132,24 +170,36 @@ check('そろうまでは公開しない', (len(s['r1_events']), len(s['picks'])
 raises('古い回への指名は弾く', lambda: L.apply_action(s, 'bid', is_host=True, payload={'leader': o[5], 'player': pool[3], 'attempt': 1}), status=409)
 s = L.apply_action(s, 'bid', is_host=True, payload={'leader': o[5], 'player': pool[3]}, now=5000, rng=random.Random(3))
 ev = s['r1_events'][-1]
-check('全員そろうと一斉に公開（少し先の時刻から）', (ev['attempt'], ev['at'], s['bids']), (1, 5000 + L.START_DELAY_MS, {}))
+check('全員そろうと結果が決まる（公開は進行役がめくる）', (ev['attempt'], ev['at'], s['bids'], ev['steps']), (1, 5000, {}, []))
 check('公開には全員の指名が入る', [e['leader'] for e in ev['bids']], o)
 check('重複は1件で3チームが競合', [(c['player'], c['leaders']) for c in ev['contests']], [(pool[0], o[:3])])
 win = ev['contests'][0]['winner']
 losers = [l for l in o[:3] if l != win]
 check('くじの勝者と単独指名が確定', sorted(p['leader'] for p in s['picks']), sorted([win, o[3], o[4], o[5]]))
 check('外れた2人が再指名に回る', L.pending_bidders(s), losers)
+raises('めくり終わるまでは再指名できない', lambda: L.apply_action(s, 'bid', is_host=False, seat=losers[0], payload={'player': pool[4]}), status=409)
+raises('参加者はめくれない', lambda: L.apply_action(s, 'next_reveal', is_host=False), status=403)
+check('押す回数は6枚＋くじ1件', L.reveal_step_count(ev), 7)
+s = L.apply_action(s, 'next_reveal', is_host=True, payload={'step': 0}, now=6000)
+check('1枚目は押した少し後にめくる', s['r1_events'][-1]['steps'], [6000 + L.STEP_DELAY_MS])
+raises('二重に押しても2枚はめくれない', lambda: L.apply_action(s, 'next_reveal', is_host=True, payload={'step': 0}), status=409)
+s = reveal_all(s)
+check('めくり終わった', (L.reveal_pending(s), len(s['r1_events'][-1]['steps'])), (False, 7))
+raises('もうめくるものはない', lambda: L.apply_action(s, 'next_reveal', is_host=True), status=409)
 raises('確定した人はもう指名できない', lambda: L.apply_action(s, 'bid', is_host=False, seat=o[3], payload={'player': pool[4]}), status=403)
 # 外れ1位でも重複 → もう一度くじ
 s = L.apply_action(s, 'bid', is_host=False, seat=losers[0], payload={'player': pool[4]}, now=20000)
 s = L.apply_action(s, 'bid', is_host=False, seat=losers[1], payload={'player': pool[4]}, now=20000, rng=random.Random(1))
 check('外れ1位で重複すると、またくじ', len(s['r1_events'][-1]['contests']), 1)
+s = reveal_all(s)
 last = L.pending_bidders(s)
 check('残りは1人', len(last), 1)
 s = L.apply_action(s, 'undo', is_host=True)
 check('取り消すと直前の公開をやり直せる', (len(s['r1_events']), L.pending_bidders(s)), (1, losers))
 s = L.apply_action(s, 'bid', is_host=False, seat=losers[0], payload={'player': pool[4]}, now=20000)
 s = L.apply_action(s, 'bid', is_host=False, seat=losers[1], payload={'player': pool[5]}, now=20000)
+raises('めくり終わるまでは2巡目の指名もできない', lambda: L.apply_action(s, 'pick', is_host=True, payload={'player': L.available_ids(s)[0]}), status=409)
+s = reveal_all(s)
 check('1巡目が終わると2巡目は順番1番から', (L.round1_done(s), L.current_leader(s)), (True, o[0]))
 
 print('2巡目以降（1人ずつ・巡ごとに折り返す）')
@@ -177,28 +227,27 @@ s = L.apply_action(s, 'undo', is_host=True)
 check('確定後も取り消せる', (s['phase'], len(s['picks']), s['done_at']), ('drafting', 29, None))
 
 print('人数が割り切れないとき')
-s = join_all(L.new_state('', 6), 32)
-for a in ('start_lottery', 'start_roulette', 'start_draft'):
-    s = L.apply_action(s, a, is_host=True, rng=rng)
+s = to_draft(join_all(L.new_state('', 6), 32), rng)
 for i, lid in enumerate(s['order']):
     s = L.apply_action(s, 'bid', is_host=True, payload={'leader': lid, 'player': L.available_ids(s)[i]})
+s = reveal_all(s)
 while s['phase'] == 'drafting':
     s = L.apply_action(s, 'pick', is_host=True, payload={'player': L.available_ids(s)[0]})
 check('26人を配って終わる', len(s['picks']), 26)
 check('5巡目は逆順なので、後ろの順番の2チームが1人多い', [len(t['members']) for t in L.teams_of(s)], [4, 4, 4, 4, 5, 5])
 
 print('リーダーと同じ人数しかいないとき')
-s = join_all(L.new_state('', 2), 4)
-for a in ('start_lottery', 'start_roulette', 'start_draft'):
-    s = L.apply_action(s, a, is_host=True, rng=rng)
+s = to_draft(join_all(L.new_state('', 2), 4), rng)
 av = L.available_ids(s)
 s = L.apply_action(s, 'bid', is_host=True, payload={'leader': s['order'][0], 'player': av[0]}, now=1)
 s = L.apply_action(s, 'bid', is_host=True, payload={'leader': s['order'][1], 'player': av[1]}, now=1)
-check('1巡目の公開で終わる', (s['phase'], s['done_at']), ('done', 1 + L.START_DELAY_MS))
+check('1巡目の公開で終わる', (s['phase'], s['done_at']), ('done', 1))
+s = reveal_all(s)
+check('終わったあとも最後までめくれる', L.reveal_pending(s), False)
 
 print('やり直し')
 s = L.apply_action(s, 'reset', is_host=True)
-check('受付に戻り結果が消える', (s['phase'], s['leaders'], s['picks'], s['r1_events']), ('lobby', [], [], []))
+check('受付に戻り結果が消える', (s['phase'], s['leaders'], s['picks'], s['r1_events'], s['lottery_steps'], s['roulette_steps']), ('lobby', [], [], [], [], []))
 check('参加者と合言葉は残る', (len(s['participants']), len(s['seats'])), (4, 4))
 
 print('前の版で作ったドラフト')

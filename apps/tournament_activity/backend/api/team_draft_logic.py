@@ -24,6 +24,10 @@ DBを使わない純粋な関数だけを置く。ルーター（api/routers/tea
 
 演出は「いつ始まったか」（*_at, サーバー時刻のミリ秒）をもとに各端末で再生する。
 途中から開いた人も同じ場面から見られる。演出の長さは画面側（utils/teamDraft.ts）と揃える。
+
+リーダー抽選・指名順ルーレット・1巡目の一斉公開は、進行役がボタンを押すたびに1人分ずつ進める。
+押した時刻を *_steps（リーダー抽選は lottery_steps、ルーレットは roulette_steps、
+一斉公開は r1_events[].steps）に1つずつ足し、画面はその時刻から1人分の演出を再生する。
 """
 
 import random
@@ -38,6 +42,8 @@ MAX_NAME_LENGTH = 30
 
 # 演出の開始までの待ち時間。全員の画面が次の状態を受け取るまでの猶予で、画面ではカウントダウンを出す
 START_DELAY_MS = 3000
+# 2人目以降を進めたときの待ち時間。各端末がポーリング（1秒ごと）で受け取ってから一斉に動かすため
+STEP_DELAY_MS = 1500
 
 
 class DraftError(Exception):
@@ -128,8 +134,10 @@ def _clear_results(state: Dict[str, Any]) -> None:
     state['phase'] = 'lobby'
     state['leaders'] = []
     state['leader_lottery_at'] = None
+    state['lottery_steps'] = []
     state['order'] = []
     state['order_roulette_at'] = None
+    state['roulette_steps'] = []
     state['picks'] = []
     state['bids'] = {}
     state['r1_events'] = []
@@ -193,6 +201,8 @@ def _resolve_round1(s: Dict[str, Any], at: int, rng: random.Random) -> None:
         'at': at,
         'bids': entries,
         'contests': contests,
+        # 進行役が押すたびに、1チームずつめくり、続いて重複のくじを1件ずつ回す
+        'steps': [],
     }]
     s['bids'] = {}
 
@@ -200,6 +210,24 @@ def _resolve_round1(s: Dict[str, Any], at: int, rng: random.Random) -> None:
 def available_ids(state: Dict[str, Any]) -> List[str]:
     taken = set(state['leaders']) | {p['player'] for p in state['picks']}
     return [p['id'] for p in state['participants'] if p['id'] not in taken]
+
+
+def reveal_step_count(event: Dict[str, Any]) -> int:
+    """一斉公開1回分で、進行役が押す回数（めくる枚数 + 重複のくじの件数）"""
+    return len(event['bids']) + len(event['contests'])
+
+
+def reveal_pending(state: Dict[str, Any]) -> bool:
+    """1巡目の一斉公開で、まだめくり終わっていないものがあるか"""
+    events = state.get('r1_events') or []
+    return bool(events) and len(events[-1].get('steps', [])) < reveal_step_count(events[-1])
+
+
+def _check_step(payload: Dict[str, Any], current: int) -> None:
+    """二重に押したときに2人分進まないよう、画面が見ていた段階と合っているか確かめる"""
+    expected = payload.get('step')
+    if expected is not None and int(expected) != current:
+        raise DraftError('もう進んでいます。画面を確認してください', status=409)
 
 
 def apply_action(
@@ -226,6 +254,10 @@ def apply_action(
     # プロ野球式の1巡目ができる前に作ったドラフトには bids / r1_events が無いので補う
     s.setdefault('bids', {})
     s.setdefault('r1_events', [])
+    # 進行役が1人ずつ進める形にする前のドラフトには *_steps が無いので補う
+    s.setdefault('lottery_steps', [])
+    s.setdefault('roulette_steps', [])
+    s['r1_events'] = [{**e, 'steps': list(e.get('steps', []))} for e in s['r1_events']]
     if 'next_pid' not in s:
         s['next_pid'] = max([int(p['id'][1:]) for p in s['participants'] if p['id'][1:].isdigit()] or [0]) + 1
     phase = s['phase']
@@ -294,26 +326,54 @@ def apply_action(
         problems = start_problems(s)
         if problems:
             raise DraftError(problems[0])
+        # 結果は最初に全員分決めておき、画面では進行役が押すたびに1人ずつ見せる。1人目はすぐ回す
         s['leaders'] = rng.sample(s['leader_candidates'], s['team_count'])
         s['leader_lottery_at'] = now + START_DELAY_MS
+        s['lottery_steps'] = [now + START_DELAY_MS]
         s['phase'] = 'leader_lottery'
+        return s
+
+    if action == 'next_lottery':
+        require_host()
+        if phase != 'leader_lottery':
+            raise DraftError('いまはリーダー抽選ではありません')
+        if len(s['lottery_steps']) >= s['team_count']:
+            raise DraftError('リーダーは全員決まりました', status=409)
+        _check_step(payload, len(s['lottery_steps']))
+        s['lottery_steps'] = s['lottery_steps'] + [now + STEP_DELAY_MS]
         return s
 
     if action == 'start_roulette':
         require_host()
         if phase != 'leader_lottery':
             raise DraftError('リーダーが決まってから順番を決めます')
+        if len(s['lottery_steps']) < s['team_count']:
+            raise DraftError('リーダー抽選がまだ終わっていません')
         order = list(s['leaders'])
         rng.shuffle(order)
         s['order'] = order
         s['order_roulette_at'] = now + START_DELAY_MS
+        s['roulette_steps'] = [now + START_DELAY_MS]
         s['phase'] = 'order_roulette'
+        return s
+
+    if action == 'next_roulette':
+        require_host()
+        if phase != 'order_roulette':
+            raise DraftError('いまは指名順ルーレットではありません')
+        # 最後の1人は回さずに決まるので、回すのはチーム数-1回
+        if len(s['roulette_steps']) >= s['team_count'] - 1:
+            raise DraftError('指名順は全員決まりました', status=409)
+        _check_step(payload, len(s['roulette_steps']))
+        s['roulette_steps'] = s['roulette_steps'] + [now + STEP_DELAY_MS]
         return s
 
     if action == 'start_draft':
         require_host()
         if phase != 'order_roulette':
             raise DraftError('順番が決まってからドラフトを始めます')
+        if len(s['roulette_steps']) < s['team_count'] - 1:
+            raise DraftError('指名順ルーレットがまだ終わっていません')
         s['draft_started_at'] = now
         s['phase'] = 'drafting'
         return s
@@ -324,6 +384,8 @@ def apply_action(
             raise DraftError('いまは指名できません')
         if round1_done(s):
             raise DraftError('1巡目の指名は終わりました', status=409)
+        if reveal_pending(s):
+            raise DraftError('一斉公開が終わるまでお待ちください', status=409)
         attempt = payload.get('attempt')
         if attempt is not None and int(attempt) != len(s['r1_events']):
             raise DraftError('指名の公開が先に済みました。画面を確認してください', status=409)
@@ -336,11 +398,21 @@ def apply_action(
             raise DraftError('その人はもう指名されています', status=409)
         s['bids'] = {**s['bids'], leader: player}
         if all(lid in s['bids'] for lid in pending_bidders(s)):
-            # 全員の画面が受け取れるよう、少し先の時刻から一斉公開する
-            _resolve_round1(s, now + START_DELAY_MS, rng)
+            # 結果はここで決めるが、公開は進行役が1枚ずつめくる（next_reveal）
+            _resolve_round1(s, now, rng)
             if len(s['picks']) >= total_picks(s):
                 s['phase'] = 'done'
                 s['done_at'] = s['r1_events'][-1]['at']
+        return s
+
+    if action == 'next_reveal':
+        # 1巡目の一斉公開を1つ進める（1チームめくる、または重複のくじを1件回す）
+        require_host()
+        if phase not in ('drafting', 'done') or not reveal_pending(s):
+            raise DraftError('めくる指名がありません', status=409)
+        last = s['r1_events'][-1]
+        _check_step(payload, len(last['steps']))
+        s['r1_events'] = s['r1_events'][:-1] + [{**last, 'steps': last['steps'] + [now + STEP_DELAY_MS]}]
         return s
 
     if action == 'pick':
@@ -348,6 +420,8 @@ def apply_action(
             raise DraftError('いまは指名できません')
         if not round1_done(s):
             raise DraftError('1巡目は全員が同時に指名します')
+        if reveal_pending(s):
+            raise DraftError('一斉公開が終わるまでお待ちください', status=409)
         # 画面の表示が古いまま押されたときに、別の巡の指名として入らないようにする。
         # 番の判定より先に見て、二重に押したときも「先に入った」と伝える
         expected = payload.get('pick_index')

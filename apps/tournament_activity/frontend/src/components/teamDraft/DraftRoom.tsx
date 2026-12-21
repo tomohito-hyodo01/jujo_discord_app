@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import {
   type DraftState, type Seat, PICK_REVEAL_MS, ANNOUNCE_STEP_MS, announceStartsAt, draftUrl, hostKey, hostUrl, loadSeat,
-  lotteryEndsAt, nameMap, r1EventEndsAt, rouletteEndsAt, seatKey, teamColor,
+  LOTTERY_SPIN_MS, R1_SUMMARY_MS, R1_WINNER_HOLD_MS, ROULETTE_SPIN_MS, lotteryEndsAt, nameMap, r1StepReadyAt, rouletteEndsAt,
+  seatKey, teamColor,
 } from '../../utils/teamDraft'
 import { type DraftAct, apiUrl, useDraft, useNow } from './useDraft'
 import { Spinner } from './effects'
@@ -37,6 +38,10 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
   const me = seat && draft.participants.find(p => p.id === seat.id) ? seat : null
   const myName = me ? draft.participants.find(p => p.id === me.id)?.name : null
   const tokens = { host: isHost ? hostToken : null, seat: me?.token ?? null }
+  // 進行役が演出を1人分ずつ進める操作（進行役の画面でだけ渡す）
+  const hostAct = isHost
+    ? async (body: Record<string, unknown>) => (await act(body, tokens)).error
+    : undefined
 
   const saveSeat = (next: Seat | null) => {
     if (next) localStorage.setItem(seatKey(id), JSON.stringify(next))
@@ -77,12 +82,13 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
         {draft.phase === 'lobby' && (
           <Lobby draft={draft} isHost={isHost} me={me} myName={myName ?? null} act={act} tokens={tokens} onSeat={saveSeat} />
         )}
-        {draft.phase === 'leader_lottery' && <LeaderLottery draft={draft} now={now} />}
-        {draft.phase === 'order_roulette' && <OrderRoulette draft={draft} now={now} />}
+        {draft.phase === 'leader_lottery' && <LeaderLottery draft={draft} now={now} onHost={hostAct} />}
+        {draft.phase === 'order_roulette' && <OrderRoulette draft={draft} now={now} onHost={hostAct} />}
         {(draft.phase === 'drafting' || (draft.phase === 'done' && now < announceStartsAt(draft))) && (
           <DraftBoard
             draft={draft} now={now} me={me?.id ?? null} isHost={isHost}
             onPick={async (player, pickIndex) => (await act({ action: 'pick', player, pick_index: pickIndex }, tokens)).error}
+            onHost={hostAct}
             onBid={async (player, leader, attempt) =>
               (await act({ action: 'bid', player, attempt, ...(leader ? { leader } : {}) }, tokens)).error}
           />
@@ -93,14 +99,22 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
   )
 }
 
+function isSpinning(steps: number[] | undefined, now: number, span: number): boolean {
+  const last = steps?.[steps.length - 1]
+  return last !== undefined && now < last + span
+}
+
 function isAnimating(d: DraftState, now: number): boolean {
   switch (d.phase) {
-    case 'leader_lottery': return now < lotteryEndsAt(d) + 500
-    case 'order_roulette': return now < rouletteEndsAt(d) + 500
+    // 1人分を回しているあいだだけ毎フレーム描く（進行役の合図を待つあいだは止める）
+    case 'leader_lottery': return isSpinning(d.lottery_steps, now, LOTTERY_SPIN_MS + 1500)
+    case 'order_roulette': return isSpinning(d.roulette_steps, now, ROULETTE_SPIN_MS + 2100)
     case 'drafting': {
       const last = d.picks[d.picks.length - 1]
       const ev = d.r1_events?.[d.r1_events.length - 1]
-      return (!!ev && now < r1EventEndsAt(ev) + 200) || (!!last && now - last.at < PICK_REVEAL_MS + 200)
+      // 一斉公開は、めくっている間とくじの間だけ毎フレーム描く
+      const revealing = !!ev && now < r1StepReadyAt(ev) + R1_WINNER_HOLD_MS + R1_SUMMARY_MS + 200
+      return revealing || (!!last && now - last.at < PICK_REVEAL_MS + 200)
     }
     case 'done': return now < announceStartsAt(d) + d.team_count * ANNOUNCE_STEP_MS + 12000
     default: return false
