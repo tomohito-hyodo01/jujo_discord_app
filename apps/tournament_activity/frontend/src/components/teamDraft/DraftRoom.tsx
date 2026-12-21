@@ -114,7 +114,6 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
 }) {
   const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState('')
-  const candidates = new Set(draft.leader_candidates)
 
   const join = async (name: string) => {
     const { error: err, data } = await act({ action: 'join', name }, tokens)
@@ -163,16 +162,17 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
       {isHost ? (
         <HostEntryList draft={draft} act={act} tokens={tokens} />
       ) : (
+        // 参加者には、だれがリーダー候補かは見せない（抽選の前に結果の見当がつかないように）
         <div className="td-lobby-grid">
           {draft.participants.map(p => (
-            <span key={p.id} className={`td-chip td-pop-in ${candidates.has(p.id) ? 'td-chip-candidate' : ''} ${p.id === me?.id ? 'td-chip-me' : ''}`}>
-              {candidates.has(p.id) && '👑 '}{p.name}
+            <span key={p.id} className={`td-chip td-pop-in ${p.id === me?.id ? 'td-chip-me' : ''}`}>
+              {p.name}
             </span>
           ))}
         </div>
       )}
-      {draft.participants.length > 0 && (
-        <p className="td-hint" style={{ textAlign: 'center' }}>👑 はリーダー候補（{draft.leader_candidates.length}人）</p>
+      {isHost && draft.participants.length > 0 && (
+        <p className="td-hint" style={{ textAlign: 'center' }}>リーダー候補 {draft.leader_candidates.length}人（参加者の画面には出ません）</p>
       )}
     </div>
   )
