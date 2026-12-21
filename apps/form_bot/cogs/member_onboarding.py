@@ -30,6 +30,7 @@ CLUB_ROLE_IDS = {
 
 GUIDE_MESSAGE = """十条クラブへようこそ！
 会員用のポータルサイトを使えるようになりました。
+練習参加、大会申込はポータルサイトから行って下さい。
 
 ▼ポータルサイト
 https://tournament.jujo-softtennis.com/
