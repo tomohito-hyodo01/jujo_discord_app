@@ -477,14 +477,14 @@ def _is_self_registration(player: PlayerCreate) -> bool:
     return bool(player.discord_id) and player.discord_id == player.created_by
 
 
-async def _notify_player_registered(row: dict, discord_id: str):
+async def _notify_player_registered(row: dict):
     """「メンバー関連」チャンネルに、選手登録を終えたことを知らせる。失敗しても登録は止めない"""
     token = os.getenv('DISCORD_BOT_TOKEN', '')
     if not token or not MEMBER_CHANNEL_ID:
         print('⚠️ 選手登録通知: DISCORD_BOT_TOKEN または MEMBER_CHANNEL_ID が未設定')
         return
     name = row.get('player_name') or ''
-    content = f'{name}さん（<@{discord_id}>）がポータルサイトの選手登録を終えました。'
+    content = f'{name}さんがポータルサイトの選手登録を終えました。'
     try:
         async with httpx.AsyncClient() as client:
             res = await client.post(
@@ -505,7 +505,7 @@ async def create_player(player: PlayerCreate):
     try:
         row, created = await _register_player(player)
         if created and _is_self_registration(player):
-            await _notify_player_registered(row, player.discord_id)
+            await _notify_player_registered(row)
         return row
     except HTTPException:
         raise

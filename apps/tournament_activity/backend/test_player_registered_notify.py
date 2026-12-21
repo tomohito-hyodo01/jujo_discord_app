@@ -127,7 +127,7 @@ check("登録は200", status, 200)
 check("通知を1件送る", len(posts), 1)
 check("送り先は「メンバー関連」チャンネル",
       posts[0][0], f'https://discord.com/api/v10/channels/{P.MEMBER_CHANNEL_ID}/messages')
-check("文面", posts[0][1]['content'], '佐藤 花子さん（<@111>）がポータルサイトの選手登録を終えました。')
+check("文面", posts[0][1]['content'], '佐藤 花子さんがポータルサイトの選手登録を終えました。')
 check("メンションで通知音を鳴らさない", posts[0][1]['allowed_mentions'], {'parse': []})
 
 print("\n▼ 通知しないとき")
