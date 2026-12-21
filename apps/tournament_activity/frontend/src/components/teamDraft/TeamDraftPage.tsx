@@ -16,52 +16,61 @@ const PHASE_LABEL: Record<string, string> = {
   lobby: '参加受付中', leader_lottery: 'リーダー抽選', order_roulette: '順番決め', drafting: 'ドラフト中', done: '発表済み',
 }
 
+interface Route {
+  id: string | null
+  /** 進行役の画面（&admin）で開いているか */
+  admin: boolean
+}
+
 /**
- * 管理用URL（?host=）で開かれたら、合言葉をこの端末に保存してURLから消す。
- * 画面共有などでURLが映っても、進行役の合言葉が見えないようにするため。
+ * URLから開く画面を決める。管理用URL（&host=）で開かれたら、合言葉をこの端末に保存して
+ * URLから消す。画面共有などでURLが映っても、進行役の合言葉が見えないようにするため。
  */
-function readIdFromUrl(): string | null {
+function readRoute(): Route {
   const params = new URLSearchParams(window.location.search)
   const id = params.get('id')
   const host = params.get('host')
   if (id && host) {
     localStorage.setItem(hostKey(id), host)
-    window.history.replaceState({}, '', `${window.location.pathname}?id=${id}`)
+    window.history.replaceState({}, '', `${window.location.pathname}?id=${id}&admin`)
   }
-  return id
+  return { id, admin: params.has('admin') }
 }
 
 /**
  * チーム分けドラフト（ログイン不要 /team-draft）
  *
  * ?id= があればそのドラフトを開き、無ければ新しく作る画面を出す。
- * 作った端末（と管理用URLを開いた端末）が進行役になる。参加者は参加者用URLから名前を選んで参加する。
+ * ?id=…（参加者用URL）はだれが開いても参加者の画面、?id=…&admin は進行役の画面。
+ * 進行役の画面は、作った端末（と管理用URLを開いた端末）でだけ進行役メニューが出る。
  */
 export default function TeamDraftPage() {
-  const [id, setId] = useState(readIdFromUrl)
+  const [route, setRoute] = useState(readRoute)
 
   useEffect(() => {
-    const onPop = () => setId(new URLSearchParams(window.location.search).get('id'))
+    const onPop = () => setRoute(readRoute())
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
 
-  const open = (draftId: string) => {
-    window.history.pushState({}, '', `${window.location.pathname}?id=${draftId}`)
-    setId(draftId)
+  const open = (draftId: string, admin: boolean) => {
+    window.history.pushState({}, '', `${window.location.pathname}?id=${draftId}${admin ? '&admin' : ''}`)
+    setRoute({ id: draftId, admin })
   }
 
   return (
     <div className="td-page">
       <div className="td-bg" />
       <div className="td-container">
-        {id ? <DraftRoom key={id} id={id} /> : <CreateView onOpen={open} />}
+        {route.id
+          ? <DraftRoom key={`${route.id}-${route.admin}`} id={route.id} adminView={route.admin} />
+          : <CreateView onOpen={open} />}
       </div>
     </div>
   )
 }
 
-function CreateView({ onOpen }: { onOpen: (id: string) => void }) {
+function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }) {
   const [recent, setRecent] = useState<RecentDraft[]>([])
   const [title, setTitle] = useState('団体戦チーム分け')
   const [teamCount, setTeamCount] = useState(6)
@@ -90,7 +99,7 @@ function CreateView({ onOpen }: { onOpen: (id: string) => void }) {
         return
       }
       localStorage.setItem(hostKey(data.id), data.host_token)
-      onOpen(data.id)
+      onOpen(data.id, true)
     } catch {
       setError('通信に失敗しました。もう一度お試しください')
     } finally {
@@ -110,7 +119,8 @@ function CreateView({ onOpen }: { onOpen: (id: string) => void }) {
         <div className="td-recent">
           <div className="td-pool-head">最近のドラフト</div>
           {recent.map(d => (
-            <button key={d.id} className="td-recent-row" onClick={() => onOpen(d.id)}>
+            // この端末が進行役のドラフトは進行役の画面で、ほかは参加者の画面で開く
+            <button key={d.id} className="td-recent-row" onClick={() => onOpen(d.id, !!localStorage.getItem(hostKey(d.id)))}>
               <span>{d.title}</span>
               <span className="td-hint">{d.participant_count}人・{PHASE_LABEL[d.phase] ?? d.phase}{d.created_at ? `・${d.created_at.slice(5, 16).replace('T', ' ')}` : ''}</span>
             </button>

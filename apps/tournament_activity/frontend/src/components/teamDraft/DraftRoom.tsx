@@ -14,9 +14,10 @@ import NameInput from './NameInput'
 /**
  * 1つのドラフトの画面。参加者用URL（?id=）を知っている人は誰でも見られる。
  * 受付中は名前を選んで参加でき、参加した端末からだけ自分の番に指名できる。
- * 進行役（作った端末・管理用URLを開いた端末）だけが受付の管理と段階の進行をする。
+ * 進行役メニューは、進行役の画面（adminView = URLに &admin）で、かつ進行役の合言葉がある
+ * 端末（作った端末・管理用URLを開いた端末）でだけ出す。
  */
-export default function DraftRoom({ id }: { id: string }) {
+export default function DraftRoom({ id, adminView }: { id: string; adminView: boolean }) {
   const { draft, error, serverNow, act } = useDraft(id)
   const [hostToken] = useState(() => localStorage.getItem(hostKey(id)))
   const [seat, setSeat] = useState<Seat | null>(() => loadSeat(id))
@@ -31,11 +32,11 @@ export default function DraftRoom({ id }: { id: string }) {
     return <div className="td-center"><Spinner /><p className="td-hint" style={{ marginTop: 12 }}>読み込んでいます…</p></div>
   }
 
-  const isHost = !!hostToken
+  const isHost = adminView && !!hostToken
   // 進行役に外されたときなど、参加者の一覧に無ければ参加していない扱いにする
   const me = seat && draft.participants.find(p => p.id === seat.id) ? seat : null
   const myName = me ? draft.participants.find(p => p.id === me.id)?.name : null
-  const tokens = { host: hostToken, seat: me?.token ?? null }
+  const tokens = { host: isHost ? hostToken : null, seat: me?.token ?? null }
 
   const saveSeat = (next: Seat | null) => {
     if (next) localStorage.setItem(seatKey(id), JSON.stringify(next))
@@ -56,6 +57,11 @@ export default function DraftRoom({ id }: { id: string }) {
       </header>
 
       {isHost && <HostPanel draft={draft} now={now} hostToken={hostToken!} act={act} />}
+      {adminView && !hostToken && (
+        <div className="td-error" style={{ marginBottom: 14 }}>
+          この端末は進行役ではありません。別の端末で進行するときは、進行役から「管理用URL」をもらって開いてください。
+        </div>
+      )}
 
       <main>
         {draft.phase === 'lobby' && (

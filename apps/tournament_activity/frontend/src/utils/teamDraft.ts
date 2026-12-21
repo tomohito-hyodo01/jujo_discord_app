@@ -152,7 +152,16 @@ export function draftUrl(id: string, location: { origin: string; pathname: strin
   return `${location.origin}${basePath(location)}${TEAM_DRAFT_PATH}/?id=${id}`
 }
 
-/** 進行役のURL。開いた端末が進行役になるので、参加者には配らない */
+/**
+ * 進行役の画面のURL（参加者用URLに &admin を付けたもの）。
+ * 進行役メニューはこのURLで開き、かつ端末に進行役の合言葉があるときだけ出す。
+ * 参加者用URLは、進行役の端末で開いても参加者と同じ画面にする。
+ */
+export function adminUrl(id: string, location: { origin: string; pathname: string } = window.location): string {
+  return `${draftUrl(id, location)}&admin`
+}
+
+/** 別の端末で進行するための管理用URL。開いた端末に合言葉を保存するので、参加者には配らない */
 export function hostUrl(id: string, token: string, location: { origin: string; pathname: string } = window.location): string {
-  return `${draftUrl(id, location)}&host=${encodeURIComponent(token)}`
+  return `${adminUrl(id, location)}&host=${encodeURIComponent(token)}`
 }
