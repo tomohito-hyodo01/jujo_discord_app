@@ -585,3 +585,21 @@
 @media (prefers-reduced-motion: reduce) {
   .td-bg::after, .td-reveal-rays { animation: none; }
 }
+
+/* 前衛・後衛 */
+.td-position-pick { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.td-position-btn {
+  min-width: 88px; padding: 9px 16px; border-radius: 10px; font-size: 15px; font-weight: 800; cursor: pointer;
+  color: #94a3b8; background: transparent; border: 1.5px dashed #475569; transition: all .15s;
+}
+.td-position-btn.td-position-front.td-position-on { color: #0b1220; background: #38bdf8; border: 1.5px solid #7dd3fc; box-shadow: 0 0 12px #38bdf8aa; }
+.td-position-btn.td-position-back.td-position-on { color: #0b1220; background: #f472b6; border: 1.5px solid #f9a8d4; box-shadow: 0 0 12px #f472b6aa; }
+.td-position-hint { font-size: 12px; color: #fca5a5; }
+.td-pos-tag {
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-left: 5px;
+  border-radius: 5px; font-size: 11px; font-weight: 800; color: #0b1220; vertical-align: middle; flex-shrink: 0;
+}
+.td-pos-front { background: #38bdf8; }
+.td-pos-back { background: #f472b6; }
+.td-reveal-pair { display: flex; gap: 28px; justify-content: center; flex-wrap: wrap; }
+.td-reveal-pos { font-size: 14px; letter-spacing: .2em; color: #fde047; margin-bottom: 4px; }

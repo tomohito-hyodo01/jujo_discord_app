@@ -10,7 +10,7 @@ import LeaderLottery from './LeaderLottery'
 import OrderRoulette from './OrderRoulette'
 import DraftBoard from './DraftBoard'
 import TeamAnnounce from './TeamAnnounce'
-import NameInput from './NameInput'
+import NameInput, { PositionTag } from './NameInput'
 
 /**
  * 1つのドラフトの画面。参加者用URL（?id=）を知っている人は誰でも見られる。
@@ -74,7 +74,7 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
         // 抽選の演出が終わってから知らせる（先に出すと結果が見えてしまう）
         <div className="td-welcome td-leader-notice td-pop-in" style={{ ['--team' as string]: teamColor(draft, me.id) }}>
           <div className="td-welcome-title">👑 あなたはリーダーに選ばれました！</div>
-          <p className="td-hint">ドラフトが始まると「ドラフト指名へ進む」が出ます。1〜3巡目は全リーダーが同時に指名し、4巡目からは自分の番に出ます。この画面を開いたままお待ちください。</p>
+          <p className="td-hint">ドラフトが始まると「ドラフト指名へ進む」が出ます。1〜3巡目は全リーダーが同時に指名し、4巡目からは自分の番に（前衛・後衛のペアで指名）出ます。この画面を開いたままお待ちください。</p>
         </div>
       )}
 
@@ -87,7 +87,7 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
         {(draft.phase === 'drafting' || (draft.phase === 'done' && now < announceStartsAt(draft))) && (
           <DraftBoard
             draft={draft} now={now} me={me?.id ?? null} isHost={isHost}
-            onPick={async (player, pickIndex) => (await act({ action: 'pick', player, pick_index: pickIndex }, tokens)).error}
+            onPick={async (player, player2, pickIndex) => (await act({ action: 'pick', player, player2, pick_index: pickIndex }, tokens)).error}
             onHost={hostAct}
             onBid={async (player, leader, attempt) =>
               (await act({ action: 'bid', player, attempt, ...(leader ? { leader } : {}) }, tokens)).error}
@@ -142,8 +142,8 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
   const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState('')
 
-  const join = async (name: string) => {
-    const { error: err, data } = await act({ action: 'join', name }, tokens)
+  const join = async (name: string, position: string) => {
+    const { error: err, data } = await act({ action: 'join', name, position }, tokens)
     if (err) return err
     const s = data?.seat as Seat | undefined
     if (s) onSeat(s)
@@ -193,7 +193,7 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
         <div className="td-lobby-grid">
           {draft.participants.map(p => (
             <span key={p.id} className={`td-chip td-pop-in ${p.id === me?.id ? 'td-chip-me' : ''}`}>
-              {p.name}
+              {p.name}<PositionTag position={p.position} />
             </span>
           ))}
         </div>
@@ -233,7 +233,7 @@ function HostEntryList({ draft, act, tokens }: {
           const isCandidate = candidates.has(p.id)
           return (
             <div key={p.id} className={`td-setup-row td-pop-in ${isCandidate ? 'td-row-candidate' : ''}`}>
-              <span className="td-entry-name">{p.name}</span>
+              <span className="td-entry-name">{p.name}<PositionTag position={p.position} /></span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                 <button
                   className={`td-mini td-candidate ${isCandidate ? 'td-candidate-on' : ''}`}
@@ -261,7 +261,7 @@ function HostEntryList({ draft, act, tokens }: {
         <div className="td-pool-head">スマホを持っていない人を代わりに追加</div>
         <NameInput
           submitLabel="追加"
-          onSubmit={async name => (await act({ action: 'add', name }, tokens)).error}
+          onSubmit={async (name, position) => (await act({ action: 'add', name, position }, tokens)).error}
         />
       </div>
     </div>
