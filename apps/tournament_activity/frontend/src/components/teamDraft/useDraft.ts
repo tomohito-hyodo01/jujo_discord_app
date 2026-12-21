@@ -97,7 +97,59 @@ export function useDraft(id: string) {
     }
   }, [id, accept])
 
-  return { draft, error, serverNow, act }
+  /** 顔写真を登録する（本人か進行役）。写真はフォームで送る（合言葉も同じフォームに入れる） */
+  const uploadPhoto = useCallback(async (
+    player: string,
+    photo: Blob,
+    tokens: { host?: string | null; seat?: string | null } = {},
+  ): Promise<string | null> => {
+    const form = new FormData()
+    form.append('player', player)
+    form.append('image', photo, 'photo.jpg')
+    if (tokens.host) form.append('host_token', tokens.host)
+    if (tokens.seat) form.append('seat_token', tokens.seat)
+    try {
+      const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(id)}/photo`, { method: 'POST', body: form })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) return typeof data.detail === 'string' ? data.detail : '写真を登録できませんでした'
+      accept(data)
+      return null
+    } catch {
+      return '通信に失敗しました。もう一度お試しください'
+    }
+  }, [id, accept])
+
+  return { draft, error, serverNow, act, uploadPhoto }
+}
+
+/** 顔写真のURL（登録していなければ null）。版の番号を付けるので、変えたらすぐ読み直される */
+export function photoUrl(draftId: string, p: { id: string; photo?: number | null } | undefined): string | null {
+  if (!p?.photo) return null
+  return `${apiUrl}/api/team-draft/${encodeURIComponent(draftId)}/photo/${encodeURIComponent(p.id)}?v=${p.photo}`
+}
+
+/** 選んだ画像を、真ん中を正方形に切り抜いて 320px の JPEG に縮める（送る量を小さくするため） */
+export async function shrinkPhoto(file: File, size = 320): Promise<Blob> {
+  const url = URL.createObjectURL(file)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('画像を読み込めませんでした'))
+      el.src = url
+    })
+    const side = Math.min(img.naturalWidth, img.naturalHeight)
+    const canvas = document.createElement('canvas')
+    canvas.width = size
+    canvas.height = size
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('画像を加工できませんでした')
+    ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, size, size)
+    return await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob(b => (b ? resolve(b) : reject(new Error('画像を加工できませんでした'))), 'image/jpeg', 0.85))
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }
 
 export type DraftAct = ReturnType<typeof useDraft>['act']

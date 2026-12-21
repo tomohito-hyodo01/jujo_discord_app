@@ -467,6 +467,12 @@
 .td-r1-team { font-size: 12px; font-weight: 800; color: #e2e8f0; }
 .td-r1-player { margin-top: 8px; font-size: 22px; font-weight: 900; color: #fff; text-shadow: 0 0 12px var(--team); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .td-r1-hidden { color: #475569; text-shadow: none; }
+.td-r1-player { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.td-r1-player > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* まだ発表していないチームは控えめな枠。いま発表したチームだけ光らせる */
+.td-r1-card.td-r1-closed { border-color: #334155; background: #0f172a; }
+.td-r1-card.td-r1-current { box-shadow: 0 0 0 2px var(--team), 0 0 26px var(--team); transform: scale(1.04); }
+.td-r1-card { transition: opacity 0.4s, filter 0.4s, transform 0.3s, box-shadow 0.3s; }
 .td-r1-dup {
   position: absolute; top: -9px; right: -6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 900;
   background: #ef4444; color: #fff; animation: td-pop 0.3s ease-out both;
@@ -626,3 +632,90 @@
 
 .td-position-small { margin-top: 0; gap: 4px; margin-left: auto; margin-right: 6px; }
 .td-position-small .td-position-btn { min-width: 0; padding: 3px 8px; font-size: 12px; border-radius: 7px; }
+
+
+/* 顔写真 */
+.td-avatar {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  border-radius: 50%; object-fit: cover; background: #1e293b; color: #e2e8f0; font-weight: 900;
+}
+.td-avatar-initial { background: linear-gradient(135deg, #334155, #1e293b); }
+.td-photo-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.td-photo-btn { font-size: 13px; padding: 7px 12px; }
+.td-photo-mini { font-size: 11px; white-space: nowrap; }
+.td-chip-face { display: inline-flex; align-items: center; gap: 5px; }
+.td-setup-row .td-avatar { margin-right: 4px; }
+
+/* 指名の発表（全画面） */
+.td-spot {
+  position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; overflow: hidden;
+  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--team) 45%, #050a14), #03060e 72%);
+}
+.td-spot-rays {
+  position: absolute; left: 50%; top: 46%; width: 220vmax; height: 220vmax; transform: translate(-50%, -50%);
+  background: repeating-conic-gradient(from 0deg, color-mix(in srgb, var(--team) 38%, transparent) 0deg 7deg, transparent 7deg 18deg);
+  animation: td-spin-rays 9s linear infinite; opacity: 0.55;
+  mask-image: radial-gradient(circle, #000 0%, transparent 55%);
+  -webkit-mask-image: radial-gradient(circle, #000 0%, transparent 55%);
+}
+@keyframes td-spin-rays { to { transform: translate(-50%, -50%) rotate(360deg); } }
+.td-spot-inner { position: relative; text-align: center; padding: 0 12px; }
+.td-spot-heading { font-size: clamp(16px, 4.2vw, 24px); font-weight: 900; letter-spacing: 0.2em; color: #fde68a; }
+.td-spot-team {
+  display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; padding: 6px 18px; border-radius: 999px;
+  font-size: clamp(18px, 5vw, 28px); font-weight: 900; color: #fff;
+  background: color-mix(in srgb, var(--team) 40%, #0b1220); border: 2px solid var(--team); box-shadow: 0 0 24px var(--team);
+}
+.td-spot-faces { display: flex; justify-content: center; gap: clamp(16px, 5vw, 48px); margin-top: 22px; flex-wrap: wrap; }
+.td-spot-face { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.td-spot-wait { opacity: 0; transform: scale(2.4); }
+.td-spot-hit { animation: td-spot-slam 0.55s cubic-bezier(.2,1.6,.4,1) both; }
+@keyframes td-spot-slam {
+  0% { opacity: 0; transform: scale(2.6) rotate(-6deg); filter: blur(6px); }
+  60% { opacity: 1; transform: scale(0.92) rotate(1deg); filter: blur(0); }
+  100% { opacity: 1; transform: scale(1) rotate(0); }
+}
+.td-spot-name {
+  font-size: clamp(30px, 9vw, 64px); font-weight: 900; color: #fff; line-height: 1.1;
+  text-shadow: 0 0 18px var(--team), 0 0 42px var(--team), 0 4px 0 rgba(0,0,0,.5);
+}
+.td-spot-banner {
+  display: inline-block; margin-top: 18px; padding: 6px 34px; transform: rotate(-4deg);
+  font-size: clamp(24px, 7vw, 44px); font-weight: 900; letter-spacing: 0.3em; color: #1a1206;
+  background: linear-gradient(90deg, #fde047, #f59e0b); box-shadow: 0 0 30px rgba(250, 204, 21, .7);
+  animation: td-pop 0.4s 0.15s ease-out both;
+}
+
+/* ランダムペア（カードシャッフル） */
+.td-pairs-overlay { align-items: flex-start; overflow-y: auto; padding: 28px 0; }
+.td-deal { position: relative; margin: 18px auto 0; }
+.td-deal-slot {
+  position: absolute; border-radius: 12px; border: 1.5px dashed #475569; background: rgba(15, 23, 42, .5);
+  transition: border-color .3s, box-shadow .3s, background .3s;
+}
+.td-deal-slot-done { border: 1.5px solid #fde047; background: rgba(30, 27, 16, .85); box-shadow: 0 0 18px rgba(253, 224, 71, .45); }
+.td-deal-card {
+  position: absolute; left: 0; top: 0; border-radius: 10px; display: flex; align-items: center; gap: 6px; padding: 0 8px;
+  box-shadow: 0 6px 14px rgba(0,0,0,.45); will-change: transform;
+}
+.td-deal-back {
+  justify-content: center; border: 2px solid #c4b5fd;
+  background: repeating-linear-gradient(45deg, #4c1d95 0 8px, #5b21b6 8px 16px);
+}
+.td-deal-back-mark { font-size: 22px; filter: drop-shadow(0 0 4px #000); }
+.td-deal-face { background: #f8fafc; border: 2px solid #fde047; color: #0f172a; }
+.td-deal-name { display: flex; align-items: center; gap: 3px; min-width: 0; font-size: 12px; font-weight: 900; overflow: hidden; white-space: nowrap; }
+.td-deal-name .td-pos-tag { margin-left: 0; }
+
+.td-rename input { flex: 1; min-width: 0; }
+.td-spot .td-reveal-pos { font-size: clamp(16px, 4vw, 22px); font-weight: 900; margin: 2px 0 0; }
+.td-confirm.td-rename { background: #0f172a; border-color: #334155; }
+
+/* 進行役の参加者一覧: 1行目に名前、2行目に 前 後 候補 */
+.td-setup-row.td-setup-row-2 { flex-direction: column; align-items: stretch; gap: 6px; }
+.td-setup-list:has(.td-setup-row-2) { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+.td-entry-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.td-entry-top .td-entry-name { flex: 1; font-size: 15px; font-weight: 700; color: #f1f5f9; }
+.td-entry-bottom { display: flex; align-items: center; gap: 6px; }
+.td-entry-bottom .td-position-small { margin: 0; flex-wrap: nowrap; flex-shrink: 0; }
+.td-entry-bottom > * { flex-shrink: 0; }
