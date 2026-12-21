@@ -606,7 +606,7 @@ function PairShuffle({ draft, now, names }: { draft: DraftState; now: number; na
   const N = cards.length
 
   // 並べ方: 上に山、下にペアの枠を並べる
-  const CW = 108, CH = 62, GAP = 10
+  const CW = 136, CH = 62, GAP = 10
   const W = Math.min(typeof window !== 'undefined' ? window.innerWidth * 0.94 : 860, 860)
   const slotW = CW * 2 + 18
   const cols = Math.max(1, Math.floor((W + GAP) / (slotW + GAP)))
@@ -686,7 +686,7 @@ function PairShuffle({ draft, now, names }: { draft: DraftState; now: number; na
               >
                 {pos.face ? (
                   <>
-                    <Avatar draft={draft} pid={c.pid} size={30} />
+                    <Avatar draft={draft} pid={c.pid} size={28} />
                     <span className="td-deal-name">
                       <PositionTag position={positionOf(draft, c.pid)} />
                       {names.get(c.pid)}

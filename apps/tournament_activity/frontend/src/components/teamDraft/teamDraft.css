@@ -704,5 +704,9 @@
 }
 .td-deal-back-mark { font-size: 22px; filter: drop-shadow(0 0 4px #000); }
 .td-deal-face { background: #f8fafc; border: 2px solid #fde047; color: #0f172a; }
-.td-deal-name { display: flex; align-items: center; gap: 3px; font-size: 13px; font-weight: 900; overflow: hidden; white-space: nowrap; }
+.td-deal-name { display: flex; align-items: center; gap: 3px; min-width: 0; font-size: 12px; font-weight: 900; overflow: hidden; white-space: nowrap; }
 .td-deal-name .td-pos-tag { margin-left: 0; }
+
+.td-rename input { flex: 1; min-width: 0; }
+.td-spot .td-reveal-pos { font-size: clamp(16px, 4vw, 22px); font-weight: 900; margin: 2px 0 0; }
+.td-confirm.td-rename { background: #0f172a; border-color: #334155; }

@@ -225,6 +225,32 @@ async def delete_draft(
     return {'deleted': draft_id}
 
 
+class RenameBody(BaseModel):
+    title: Optional[str] = None
+
+
+@router.post("/team-draft/{draft_id}/rename")
+async def rename_draft(draft_id: str, body: RenameBody):
+    """ドラフトの名前を変える。どの段階でも、一覧のどの行からでも変えられる（合言葉は求めない）"""
+    await _ensure_table()
+    title = logic.clean_title(body.title)
+    for _ in range(3):
+        row = await _load(draft_id)
+        if not row:
+            raise HTTPException(status_code=404, detail='ドラフトが見つかりません')
+        new_state = {**row['state'], 'title': title}
+        async with db.pool.acquire() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    f"UPDATE {TABLE} SET state = %s, title = %s, version = version + 1 WHERE id = %s AND version = %s",
+                    (json.dumps(new_state, ensure_ascii=False), title, draft_id, row['version']),
+                )
+                updated = cur.rowcount
+        if updated:
+            return {'title': title}
+    raise HTTPException(status_code=409, detail='ほかの操作と重なりました。もう一度お試しください')
+
+
 @router.post("/team-draft/{draft_id}/restart")
 async def restart_draft(draft_id: str):
     """参加者はそのままで、抽選・順番・指名の結果を消して参加受付に戻す。

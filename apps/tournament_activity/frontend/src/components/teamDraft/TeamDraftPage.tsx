@@ -74,7 +74,8 @@ export default function TeamDraftPage() {
  * 「最近のドラフト」の1行。どの行にも「最初から」と「削除」を出す（作った端末でなくても使える）。
  * 「最初から」は参加者はそのままで、抽選・順番・指名の結果を消して参加受付に戻す。
  */
-function RecentRow({ draft, onOpen, onDeleted, onRestarted }: {
+function RecentRow({ draft, onOpen, onDeleted, onRestarted, onRenamed }: {
+  onRenamed: (title: string) => void
   draft: RecentDraft
   onOpen: (id: string, admin: boolean) => void
   onDeleted: () => void
@@ -85,6 +86,32 @@ function RecentRow({ draft, onOpen, onDeleted, onRestarted }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [renaming, setRenaming] = useState(false)
+  const [newTitle, setNewTitle] = useState(draft.title)
+
+  const rename = async () => {
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(draft.id)}/rename`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: newTitle }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(typeof data.detail === 'string' ? data.detail : '名前を変えられませんでした')
+        return
+      }
+      setRenaming(false)
+      onRenamed(data.title)
+    } catch {
+      setError('通信に失敗しました。もう一度お試しください')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const send = async (kind: 'delete' | 'restart') => {
     setBusy(true)
@@ -126,9 +153,25 @@ function RecentRow({ draft, onOpen, onDeleted, onRestarted }: {
             {draft.created_at ? `・${draft.created_at.slice(5, 16).replace('T', ' ')}` : ''}
           </span>
         </button>
+        <button className="td-mini td-recent-restart" disabled={busy} onClick={() => { setNewTitle(draft.title); setRenaming(true) }}>名前変更</button>
         <button className="td-mini td-recent-restart" disabled={busy} onClick={() => setConfirming('restart')}>最初から</button>
         <button className="td-mini td-mini-danger td-recent-delete" disabled={busy} onClick={() => setConfirming('delete')}>削除</button>
       </div>
+      {renaming && (
+        <div className="td-confirm td-rename" style={{ marginTop: 6 }}>
+          <input
+            value={newTitle}
+            maxLength={60}
+            autoFocus
+            onChange={e => setNewTitle(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) rename() }}
+          />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => setRenaming(false)}>やめる</button>
+            <button className="td-btn td-btn-primary" disabled={busy || !newTitle.trim()} onClick={rename}>{busy ? '送信中…' : '変更する'}</button>
+          </div>
+        </div>
+      )}
       {confirming && (
         <div className="td-confirm" style={{ marginTop: 6 }}>
           <span>
@@ -273,6 +316,7 @@ function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }
               onOpen={onOpen}
               onDeleted={() => setRecent(prev => prev.filter(x => x.id !== d.id))}
               onRestarted={() => setRecent(prev => prev.map(x => (x.id === d.id ? { ...x, phase: 'lobby' } : x)))}
+              onRenamed={title => setRecent(prev => prev.map(x => (x.id === d.id ? { ...x, title } : x)))}
             />
           ))}
         </div>
