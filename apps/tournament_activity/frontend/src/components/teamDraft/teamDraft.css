@@ -192,6 +192,8 @@
 
 .td-me { font-size: 13px; color: #cbd5e1; }
 .td-me b { color: #fde68a; }
+.td-host-delete { margin-top: 12px; padding-top: 10px; border-top: 1px solid #1e293b; }
+.td-link-danger { color: #fca5a5; margin-bottom: 0; }
 .td-link {
   background: none; border: none; padding: 0; margin-bottom: 10px; color: #93c5fd; font-size: 13px;
   text-decoration: underline; cursor: pointer; font-family: inherit;

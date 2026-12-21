@@ -41,7 +41,7 @@ export function useDraft(id: string) {
         const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(id)}${v != null ? `?v=${v}` : ''}`)
         const receivedAt = Date.now()
         if (res.status === 404) {
-          setError('このドラフトは見つかりません。URLを確認してください。')
+          setError('このドラフトは見つかりません。削除されたか、URLが間違っています。')
           return
         }
         if (res.ok) {

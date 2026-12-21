@@ -3,7 +3,7 @@ import {
   type DraftState, type Seat, PICK_REVEAL_MS, ANNOUNCE_STEP_MS, announceStartsAt, draftUrl, hostKey, hostUrl, loadSeat,
   lotteryEndsAt, nameMap, rouletteEndsAt, seatKey, teamColor,
 } from '../../utils/teamDraft'
-import { type DraftAct, useDraft, useNow } from './useDraft'
+import { type DraftAct, apiUrl, useDraft, useNow } from './useDraft'
 import { Spinner } from './effects'
 import LeaderLottery from './LeaderLottery'
 import OrderRoulette from './OrderRoulette'
@@ -249,9 +249,33 @@ function HostPanel({ draft, now, hostToken, act }: {
 }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [confirming, setConfirming] = useState<'undo' | 'reset' | null>(null)
+  const [confirming, setConfirming] = useState<'undo' | 'reset' | 'delete' | null>(null)
   const names = useMemo(() => nameMap(draft), [draft])
   const tokens = { host: hostToken }
+
+  // ドラフトを消して、作成画面に戻る。参加者の画面は次の読み込みで「見つからない」になる
+  const remove = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(draft.id)}`, {
+        method: 'DELETE', headers: { 'X-Host-Token': hostToken },
+      })
+      if (!res.ok && res.status !== 404) {
+        const data = await res.json().catch(() => ({}))
+        setError(typeof data.detail === 'string' ? data.detail : '削除できませんでした')
+        return
+      }
+      localStorage.removeItem(hostKey(draft.id))
+      localStorage.removeItem(seatKey(draft.id))
+      window.location.href = window.location.pathname
+    } catch {
+      setError('通信に失敗しました。もう一度お試しください')
+    } finally {
+      setBusy(false)
+      setConfirming(null)
+    }
+  }
 
   const run = async (body: Record<string, unknown>) => {
     setBusy(true)
@@ -327,6 +351,18 @@ function HostPanel({ draft, now, hostToken, act }: {
         )}
       </div>
       {draft.phase === 'lobby' && problems.map(p => <div key={p} className="td-hint" style={{ marginTop: 6 }}>・{p}</div>)}
+      <div className="td-host-delete">
+        {confirming === 'delete' ? (
+          <ConfirmRow
+            text="このドラフトを削除しますか？参加者・抽選・指名の結果がすべて消え、元に戻せません。"
+            busy={busy}
+            onYes={remove}
+            onNo={() => setConfirming(null)}
+          />
+        ) : (
+          <button className="td-link td-link-danger" disabled={busy} onClick={() => setConfirming('delete')}>このドラフトを削除する</button>
+        )}
+      </div>
       {draft.phase === 'drafting' && (
         <p className="td-hint" style={{ marginTop: 6 }}>スマホを持っていないリーダーの番が来たら、この画面から代わりに指名できます。</p>
       )}

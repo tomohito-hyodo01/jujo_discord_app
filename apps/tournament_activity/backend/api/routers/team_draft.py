@@ -165,6 +165,21 @@ async def get_draft(draft_id: str, v: Optional[int] = None):
     return _public(draft_id, row['state'], row['version'])
 
 
+@router.delete("/team-draft/{draft_id}")
+async def delete_draft(draft_id: str, x_host_token: Optional[str] = Header(default=None)):
+    """ドラフトを消す。進行役の合言葉がある端末からだけ消せる"""
+    await _ensure_table()
+    row = await _load(draft_id)
+    if not row:
+        raise HTTPException(status_code=404, detail='ドラフトが見つかりません')
+    if not x_host_token or not hmac.compare_digest(x_host_token, row['host_token']):
+        raise HTTPException(status_code=403, detail='進行役の端末でだけ削除できます')
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(f"DELETE FROM {TABLE} WHERE id = %s", (draft_id,))
+    return {'deleted': draft_id}
+
+
 @router.post("/team-draft/{draft_id}/action")
 async def post_action(
     draft_id: str,
