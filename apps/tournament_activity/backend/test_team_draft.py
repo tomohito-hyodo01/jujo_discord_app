@@ -292,6 +292,16 @@ check('6チームとも5人', [len(t['members']) for t in L.teams_of(s)], [5, 5,
 s = L.apply_action(s, 'undo', is_host=True)
 check('確定後も取り消せる', (s['phase'], s['done_at']), ('drafting', None))
 
+print('参加者の名前を変える')
+s = join_all(L.new_state('', 2), 4)
+s = L.apply_action(s, 'rename_player', is_host=False, seat='p2', payload={'player': 'p2', 'name': ' 新しい 名前 '})
+check('本人が変えられる', [p['name'] for p in s['participants'] if p['id'] == 'p2'][0], '新しい 名前')
+raises('ほかの人の名前は変えられない', lambda: L.apply_action(s, 'rename_player', is_host=False, seat='p2', payload={'player': 'p3', 'name': 'x'}), status=403)
+raises('同じ名前の人がいると変えられない', lambda: L.apply_action(s, 'rename_player', is_host=True, payload={'player': 'p3', 'name': '選手01'}), status=409)
+s = to_draft(s, rng)
+s = L.apply_action(s, 'rename_player', is_host=True, payload={'player': 'p4', 'name': '進行役が変えた'})
+check('ドラフト中でも進行役が変えられる', [p['name'] for p in s['participants'] if p['id'] == 'p4'][0], '進行役が変えた')
+
 print('事前に決めておくペア（余ったらペアにする）')
 s = join_all(L.new_state('', 2), 10)
 raises('進行役でなければ登録できない', lambda: L.apply_action(s, 'add_preset_pair', is_host=False, payload={'player': 'p3', 'player2': 'p5'}), status=403)

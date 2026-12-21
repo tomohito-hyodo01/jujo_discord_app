@@ -194,7 +194,14 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat, uploadPhoto }: 
 
       {me ? (
         <div className="td-welcome td-joined td-pop-in">
-          <div className="td-welcome-title">✅ {myName} さんとして参加しました</div>
+          <div className="td-welcome-title">
+            ✅{' '}
+            <EditableName
+              name={myName ?? ''}
+              onSave={async name => (await act({ action: 'rename_player', player: me.id, name }, tokens)).error ?? null}
+            />{' '}
+            さんとして参加しました
+          </div>
           <p className="td-hint">このまま画面を開いて待っていてください。リーダーに選ばれたら、自分の番にこの端末から指名します。</p>
           <div className="td-photo-row">
             <Avatar draft={draft} pid={me.id} size={56} />
@@ -248,6 +255,53 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat, uploadPhoto }: 
 }
 
 /** 進行役の受付一覧。リーダー候補の付け外し、外す、代わりに追加 */
+/** 名前と ✏️ ボタン。押すとその場で書き換えられる */
+function EditableName({ name, className, onSave }: {
+  name: string
+  className?: string
+  onSave: (name: string) => Promise<string | null>
+}) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState(name)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const save = async () => {
+    if (!value.trim() || busy) return
+    setBusy(true)
+    const err = await onSave(value)
+    setBusy(false)
+    setError(err ?? '')
+    if (!err) setEditing(false)
+  }
+
+  if (!editing) {
+    return (
+      <>
+        <span className={className}>{name}</span>
+        <button className="td-mini td-name-edit" onClick={() => { setValue(name); setError(''); setEditing(true) }} title="名前を変える">✏️</button>
+      </>
+    )
+  }
+  return (
+    <span className="td-name-editor">
+      <input
+        value={value}
+        maxLength={30}
+        autoFocus
+        onChange={e => setValue(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) save()
+          if (e.key === 'Escape') setEditing(false)
+        }}
+      />
+      <button className="td-mini td-mini-ok" disabled={busy || !value.trim()} onClick={save}>{busy ? '…' : '変更'}</button>
+      <button className="td-mini" disabled={busy} onClick={() => setEditing(false)}>やめる</button>
+      {error && <span className="td-error td-name-error">{error}</span>}
+    </span>
+  )
+}
+
 /** 余ったらペアにする組を、進行役が事前に決めておく（参加者の画面には出さない） */
 function PresetPairs({ draft, run, busy }: {
   draft: DraftState
@@ -333,7 +387,11 @@ function HostEntryList({ draft, act, tokens, uploadPhoto }: {
               {/* 1行目: 名前（だれの行か分かるように、操作のボタンとは分ける） */}
               <div className="td-entry-top">
                 <Avatar draft={draft} pid={p.id} size={28} />
-                <span className="td-entry-name">{p.name}</span>
+                <EditableName
+                  name={p.name}
+                  className="td-entry-name"
+                  onSave={async name => (await act({ action: 'rename_player', player: p.id, name }, tokens)).error ?? null}
+                />
               </div>
               {/* 2行目: 前 後 候補（右に写真と外す） */}
               <div className="td-entry-bottom">
