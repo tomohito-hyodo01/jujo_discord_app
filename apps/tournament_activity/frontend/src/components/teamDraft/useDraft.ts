@@ -41,7 +41,7 @@ export function useDraft(id: string) {
         const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(id)}${v != null ? `?v=${v}` : ''}`)
         const receivedAt = Date.now()
         if (res.status === 404) {
-          setError('このドラフトは見つかりません。URLを確認してください。')
+          setError('このドラフトは見つかりません。削除されたか、URLが間違っています。')
           return
         }
         if (res.ok) {
@@ -72,25 +72,31 @@ export function useDraft(id: string) {
 
   const serverNow = useCallback(() => Date.now() + clockRef.current.offset, [])
 
-  /** 操作を送る。成功したら返ってきた状態をすぐ反映する */
-  const act = useCallback(async (body: Record<string, unknown>, hostToken?: string | null): Promise<string | null> => {
+  /** 操作を送る。成功したら返ってきた状態をすぐ反映し、返ってきた中身も渡す */
+  const act = useCallback(async (
+    body: Record<string, unknown>,
+    tokens: { host?: string | null; seat?: string | null } = {},
+  ): Promise<{ error: string | null; data?: Record<string, unknown> }> => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (hostToken) headers['X-Host-Token'] = hostToken
+    if (tokens.host) headers['X-Host-Token'] = tokens.host
+    if (tokens.seat) headers['X-Seat-Token'] = tokens.seat
     try {
       const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(id)}/action`, {
         method: 'POST', headers, body: JSON.stringify(body),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) return typeof data.detail === 'string' ? data.detail : '操作に失敗しました'
+      if (!res.ok) return { error: typeof data.detail === 'string' ? data.detail : '操作に失敗しました' }
       accept(data)
-      return null
+      return { error: null, data }
     } catch {
-      return '通信に失敗しました。もう一度お試しください'
+      return { error: '通信に失敗しました。もう一度お試しください' }
     }
   }, [id, accept])
 
   return { draft, error, serverNow, act }
 }
+
+export type DraftAct = ReturnType<typeof useDraft>['act']
 
 /**
  * サーバー時刻を描画のたびに返す。active の間は毎フレーム、それ以外は0.25秒ごとに更新する。

@@ -22,6 +22,14 @@ export interface DraftPick {
   at: number
 }
 
+/** 1巡目の一斉公開1回分。被った選手（contests）はくじで交渉権が決まった */
+export interface R1Event {
+  attempt: number
+  at: number
+  bids: { leader: string; player: string }[]
+  contests: { player: string; leaders: string[]; winner: string }[]
+}
+
 export interface DraftState {
   id: string
   version: number
@@ -36,6 +44,9 @@ export interface DraftState {
   order: string[]
   order_roulette_at: number | null
   picks: DraftPick[]
+  /** 1巡目で指名を済ませたリーダー（中身は一斉公開まで返ってこない） */
+  bid_leaders: string[]
+  r1_events: R1Event[]
   draft_started_at: number | null
   done_at: number | null
 }
@@ -48,6 +59,20 @@ export const ROULETTE_SPIN_MS = 4200
 export const ROULETTE_STEP_MS = 5800
 // 指名の発表
 export const PICK_REVEAL_MS = 5200
+// 1巡目の一斉公開: 前置き → 1チームずつめくる → 重複ごとのくじ → まとめ
+export const R1_INTRO_MS = 2000
+export const R1_CARD_STEP_MS = 700
+export const R1_CONTEST_MS = 6000
+export const R1_SUMMARY_MS = 3200
+
+export function r1CardsDoneAt(e: R1Event): number {
+  return e.at + R1_INTRO_MS + e.bids.length * R1_CARD_STEP_MS + 1200
+}
+
+export function r1EventEndsAt(e: R1Event): number {
+  return r1CardsDoneAt(e) + e.contests.length * R1_CONTEST_MS + R1_SUMMARY_MS
+}
+
 // チーム発表: 1チームずつ出す間隔
 export const ANNOUNCE_STEP_MS = 2200
 
@@ -61,6 +86,10 @@ export function rouletteEndsAt(s: DraftState): number {
 }
 
 export function announceStartsAt(s: DraftState): number {
+  const last = s.picks[s.picks.length - 1]
+  const ev = s.r1_events?.[s.r1_events.length - 1]
+  // 1巡目の公開で終わったとき（参加者が少ないとき）は、その演出が終わってから
+  if (last && last.round === 1 && ev) return r1EventEndsAt(ev)
   return (s.done_at ?? 0) + PICK_REVEAL_MS
 }
 
@@ -72,10 +101,39 @@ export function totalRounds(s: DraftState): number {
   return Math.ceil(totalPicks(s) / s.team_count)
 }
 
+export function round1Done(s: DraftState): boolean {
+  return s.picks.filter(p => p.round === 1).length >= s.team_count
+}
+
+/** 1巡目の指名がまだ決まっていないリーダー（指名順の並び） */
+export function pendingBidders(s: DraftState): string[] {
+  const done = new Set(s.picks.filter(p => p.round === 1).map(p => p.leader))
+  return (s.order.length ? s.order : s.leaders).filter(l => !done.has(l))
+}
+
+/** 2巡目以降の k 番目（0から）の指名をするリーダー。偶数巡は順番どおり、奇数巡は逆順 */
+export function sequentialLeader(s: DraftState, k: number): string {
+  const T = s.team_count
+  const round = 2 + Math.floor(k / T)
+  const pos = k % T
+  return round % 2 === 0 ? s.order[pos] : s.order[T - 1 - pos]
+}
+
+/** 2巡目以降で、いま指名する番のリーダー（1巡目の間は null） */
 export function currentLeader(s: DraftState): string | null {
   if (s.phase !== 'drafting' || s.order.length === 0) return null
-  if (s.picks.length >= totalPicks(s)) return null
-  return s.order[s.picks.length % s.order.length]
+  if (s.picks.length >= totalPicks(s) || !round1Done(s)) return null
+  return sequentialLeader(s, s.picks.length - s.team_count)
+}
+
+/** チームごとの最終的な人数（リーダー以外）。折り返しがあるので順番だけでは決まらない */
+export function slotCounts(s: DraftState): Map<string, number> {
+  const counts = new Map<string, number>(s.order.map(l => [l, 1]))
+  for (let k = 0; k < totalPicks(s) - s.team_count; k++) {
+    const l = sequentialLeader(s, k)
+    counts.set(l, (counts.get(l) ?? 0) + 1)
+  }
+  return counts
 }
 
 export function availableIds(s: DraftState): string[] {
@@ -124,12 +182,44 @@ export const easeOutCubic = (x: number) => 1 - Math.pow(1 - x, 3)
 export const easeOutQuart = (x: number) => 1 - Math.pow(1 - x, 4)
 export const clamp01 = (x: number) => Math.min(1, Math.max(0, x))
 
-// この端末を誰として使うか（指名の番の判定に使う）と、進行役の合言葉
-export const meKey = (id: string) => `team_draft_me_${id}`
+// この端末が参加した記録（参加者IDと合言葉）と、進行役の合言葉
+export const seatKey = (id: string) => `team_draft_seat_${id}`
 export const hostKey = (id: string) => `team_draft_host_${id}`
-export const SPECTATOR = '__spectator__'
 
+export interface Seat {
+  id: string
+  token: string
+}
+
+export function loadSeat(id: string): Seat | null {
+  try {
+    const raw = localStorage.getItem(seatKey(id))
+    const seat = raw ? JSON.parse(raw) : null
+    return seat && seat.id && seat.token ? seat : null
+  } catch {
+    return null
+  }
+}
+
+function basePath(location: { pathname: string }): string {
+  return location.pathname.includes('/preview/') ? '/preview' : ''
+}
+
+/** 参加者に配るURL */
 export function draftUrl(id: string, location: { origin: string; pathname: string } = window.location): string {
-  const base = location.pathname.includes('/preview/') ? '/preview' : ''
-  return `${location.origin}${base}${TEAM_DRAFT_PATH}?id=${id}`
+  return `${location.origin}${basePath(location)}${TEAM_DRAFT_PATH}/?id=${id}`
+}
+
+/**
+ * 進行役の画面のURL（参加者用URLに &admin を付けたもの）。
+ * 進行役メニューはこのURLで開き、かつ端末に進行役の合言葉があるときだけ出す。
+ * 参加者用URLは、進行役の端末で開いても参加者と同じ画面にする。
+ */
+export function adminUrl(id: string, location: { origin: string; pathname: string } = window.location): string {
+  return `${draftUrl(id, location)}&admin`
+}
+
+/** 別の端末で進行するための管理用URL。開いた端末に合言葉を保存するので、参加者には配らない */
+export function hostUrl(id: string, token: string, location: { origin: string; pathname: string } = window.location): string {
+  return `${adminUrl(id, location)}&host=${encodeURIComponent(token)}`
 }

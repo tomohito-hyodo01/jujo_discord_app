@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
-import { hostKey } from '../../utils/teamDraft'
+import { hostKey, seatKey } from '../../utils/teamDraft'
 import { apiUrl } from './useDraft'
 import DraftRoom from './DraftRoom'
-import DraftSetup from './DraftSetup'
 import './teamDraft.css'
 
 interface RecentDraft {
@@ -14,41 +13,134 @@ interface RecentDraft {
 }
 
 const PHASE_LABEL: Record<string, string> = {
-  lobby: '開始前', leader_lottery: 'リーダー抽選', order_roulette: '順番決め', drafting: 'ドラフト中', done: '発表済み',
+  lobby: '参加受付中', leader_lottery: 'リーダー抽選', order_roulette: '順番決め', drafting: 'ドラフト中', done: '発表済み',
+}
+
+interface Route {
+  id: string | null
+  /** 進行役の画面（&admin）で開いているか */
+  admin: boolean
+}
+
+/**
+ * URLから開く画面を決める。管理用URL（&host=）で開かれたら、合言葉をこの端末に保存して
+ * URLから消す。画面共有などでURLが映っても、進行役の合言葉が見えないようにするため。
+ */
+function readRoute(): Route {
+  const params = new URLSearchParams(window.location.search)
+  const id = params.get('id')
+  const host = params.get('host')
+  if (id && host) {
+    localStorage.setItem(hostKey(id), host)
+    window.history.replaceState({}, '', `${window.location.pathname}?id=${id}&admin`)
+  }
+  return { id, admin: params.has('admin') }
 }
 
 /**
  * チーム分けドラフト（ログイン不要 /team-draft）
  *
  * ?id= があればそのドラフトを開き、無ければ新しく作る画面を出す。
- * 作った端末には進行役の合言葉を保存し、その端末だけが抽選やドラフトを進められる。
+ * ?id=…（参加者用URL）はだれが開いても参加者の画面、?id=…&admin は進行役の画面。
+ * 進行役の画面は、作った端末（と管理用URLを開いた端末）でだけ進行役メニューが出る。
  */
 export default function TeamDraftPage() {
-  const [id, setId] = useState(() => new URLSearchParams(window.location.search).get('id'))
+  const [route, setRoute] = useState(readRoute)
 
   useEffect(() => {
-    const onPop = () => setId(new URLSearchParams(window.location.search).get('id'))
+    const onPop = () => setRoute(readRoute())
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
 
-  const open = (draftId: string) => {
-    window.history.pushState({}, '', `${window.location.pathname}?id=${draftId}`)
-    setId(draftId)
+  const open = (draftId: string, admin: boolean) => {
+    window.history.pushState({}, '', `${window.location.pathname}?id=${draftId}${admin ? '&admin' : ''}`)
+    setRoute({ id: draftId, admin })
   }
 
   return (
     <div className="td-page">
       <div className="td-bg" />
       <div className="td-container">
-        {id ? <DraftRoom key={id} id={id} /> : <CreateView onOpen={open} />}
+        {route.id
+          ? <DraftRoom key={`${route.id}-${route.admin}`} id={route.id} adminView={route.admin} />
+          : <CreateView onOpen={open} />}
       </div>
     </div>
   )
 }
 
-function CreateView({ onOpen }: { onOpen: (id: string) => void }) {
+/**
+ * 「最近のドラフト」の1行。この端末が進行役のドラフトは進行役の画面で開き、削除もできる。
+ * ほかの人が作ったドラフトは参加者の画面で開くだけ（削除ボタンは出さない）。
+ */
+function RecentRow({ draft, onOpen, onDeleted }: {
+  draft: RecentDraft
+  onOpen: (id: string, admin: boolean) => void
+  onDeleted: () => void
+}) {
+  const hostToken = localStorage.getItem(hostKey(draft.id))
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const remove = async () => {
+    if (!hostToken) return
+    setBusy(true)
+    setError('')
+    try {
+      const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(draft.id)}`, {
+        method: 'DELETE', headers: { 'X-Host-Token': hostToken },
+      })
+      if (!res.ok && res.status !== 404) {
+        const data = await res.json().catch(() => ({}))
+        setError(typeof data.detail === 'string' ? data.detail : '削除できませんでした')
+        return
+      }
+      localStorage.removeItem(hostKey(draft.id))
+      localStorage.removeItem(seatKey(draft.id))
+      onDeleted()
+    } catch {
+      setError('通信に失敗しました。もう一度お試しください')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="td-recent-item">
+      <div className="td-recent-line">
+        <button className="td-recent-row" onClick={() => onOpen(draft.id, !!hostToken)}>
+          <span>{draft.title}{hostToken && <span className="td-recent-mine">進行役</span>}</span>
+          <span className="td-hint">
+            {draft.participant_count}人・{PHASE_LABEL[draft.phase] ?? draft.phase}
+            {draft.created_at ? `・${draft.created_at.slice(5, 16).replace('T', ' ')}` : ''}
+          </span>
+        </button>
+        {hostToken && !confirming && (
+          <button className="td-mini td-mini-danger td-recent-delete" onClick={() => setConfirming(true)}>削除</button>
+        )}
+      </div>
+      {confirming && (
+        <div className="td-confirm" style={{ marginTop: 6 }}>
+          <span>「{draft.title}」を削除しますか？参加者・抽選・指名の結果がすべて消え、元に戻せません。</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => setConfirming(false)}>やめる</button>
+            <button className="td-btn td-btn-danger" disabled={busy} onClick={remove}>はい</button>
+          </div>
+        </div>
+      )}
+      {error && <div className="td-error">{error}</div>}
+    </div>
+  )
+}
+
+function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }) {
   const [recent, setRecent] = useState<RecentDraft[]>([])
+  const [title, setTitle] = useState('団体戦チーム分け')
+  const [teamCount, setTeamCount] = useState(6)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
 
   useEffect(() => {
     fetch(`${apiUrl}/api/team-draft/recent`)
@@ -57,46 +149,71 @@ function CreateView({ onOpen }: { onOpen: (id: string) => void }) {
       .catch(() => {})
   }, [])
 
+  const create = async () => {
+    setSending(true)
+    setError('')
+    try {
+      const res = await fetch(`${apiUrl}/api/team-draft`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, team_count: teamCount }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(typeof data.detail === 'string' ? data.detail : '作成に失敗しました')
+        return
+      }
+      localStorage.setItem(hostKey(data.id), data.host_token)
+      onOpen(data.id, true)
+    } catch {
+      setError('通信に失敗しました。もう一度お試しください')
+    } finally {
+      setSending(false)
+    }
+  }
+
   return (
     <>
       <div className="td-hero">
         <span className="td-badge">TEAM DRAFT</span>
         <h1>チーム分けドラフト</h1>
-        <p>リーダーをくじで選び、ルーレットで決めた順に選手を指名していきます。URLを共有すれば、全員が同じ画面で様子を見られます。</p>
+        <p>参加者用のURLを配ると、各自が名前を選んで参加します。そろったら進行役が開始し、リーダーのくじ引き・指名順のルーレット・ドラフトを全員の画面で進めます。</p>
       </div>
 
       {recent.length > 0 && (
         <div className="td-recent">
           <div className="td-pool-head">最近のドラフト</div>
           {recent.map(d => (
-            <button key={d.id} className="td-recent-row" onClick={() => onOpen(d.id)}>
-              <span>{d.title}</span>
-              <span className="td-hint">{d.participant_count}人・{PHASE_LABEL[d.phase] ?? d.phase}{d.created_at ? `・${d.created_at.slice(5, 16).replace('T', ' ')}` : ''}</span>
-            </button>
+            <RecentRow
+              key={d.id}
+              draft={d}
+              onOpen={onOpen}
+              onDeleted={() => setRecent(prev => prev.filter(x => x.id !== d.id))}
+            />
           ))}
         </div>
       )}
 
-      <h2 className="td-section-title">新しく作る</h2>
-      <DraftSetup
-        submitLabel="この内容で作成する"
-        onSubmit={async config => {
-          try {
-            const res = await fetch(`${apiUrl}/api/team-draft`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(config),
-            })
-            const data = await res.json().catch(() => ({}))
-            if (!res.ok) return typeof data.detail === 'string' ? data.detail : '作成に失敗しました'
-            localStorage.setItem(hostKey(data.id), data.host_token)
-            onOpen(data.id)
-            return null
-          } catch {
-            return '通信に失敗しました。もう一度お試しください'
-          }
-        }}
-      />
+      <h2 className="td-section-title">新しく作る（進行役）</h2>
+      <div className="td-setup">
+        <label className="td-field">
+          <span>タイトル</span>
+          <input value={title} onChange={e => setTitle(e.target.value)} maxLength={60} />
+        </label>
+        <label className="td-field">
+          <span>チーム数（＝リーダーの人数）</span>
+          <select value={teamCount} onChange={e => setTeamCount(Number(e.target.value))}>
+            {Array.from({ length: 11 }, (_, i) => i + 2).map(n => <option key={n} value={n}>{n}チーム</option>)}
+          </select>
+        </label>
+        <p className="td-hint">作ると参加者用のURLが出ます。参加者がそろうまで受付を続けられます。</p>
+        {error && <div className="td-error">{error}</div>}
+        <div className="td-setup-actions">
+          <button className="td-btn td-btn-primary td-btn-big" onClick={create} disabled={sending}>
+            {sending ? '作成中…' : '作成して参加受付を始める'}
+          </button>
+        </div>
+      </div>
     </>
   )
 }

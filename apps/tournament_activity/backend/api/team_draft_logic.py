@@ -7,11 +7,20 @@ DBを使わない純粋な関数だけを置く。ルーター（api/routers/tea
 状態(JSON)を読み、ここの apply_action で次の状態を作って保存する。
 
 流れ:
-  lobby          参加者とリーダー候補を決める（進行役だけが変更できる）
+  lobby          参加受付。参加者が自分の名前で参加し、進行役がリーダー候補を決める
   leader_lottery リーダーをくじで選ぶ。結果はサーバーで決め、画面は時刻に合わせて演出する
   order_roulette 指名の順番をルーレットで決める
-  drafting       決まった順番で、リーダーが残りの参加者を1人ずつ指名する（毎巡同じ順番）
+  drafting       プロ野球のドラフトと同じやり方で指名する
+                   1巡目: 全リーダーが同時に指名し（bids）、そろったら一斉に公開する（r1_events）。
+                          被った選手はくじで交渉権を決め、外れたリーダーは再指名する。全員決まるまで繰り返す
+                   2巡目以降: ルーレットで決めた順番で1人ずつ指名する。巡ごとに向きを逆にする
+                          （2巡目は順番どおり、3巡目は逆順、4巡目は順番どおり…）
   done           全員の所属が決まった
+
+1巡目の指名（bids）は公開まで画面に返さない（ルーターで「指名済みのリーダー」だけにする）。
+
+参加した端末には合言葉（seat token）を渡し、seats に「参加者ID → 合言葉」で持つ。
+指名はこの合言葉で本人の端末か確かめる。seats は画面には返さない（ルーターで外す）。
 
 演出は「いつ始まったか」（*_at, サーバー時刻のミリ秒）をもとに各端末で再生する。
 途中から開いた人も同じ場面から見られる。演出の長さは画面側（utils/teamDraft.ts）と揃える。
@@ -44,55 +53,75 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def normalize_names(names: List[str]) -> List[str]:
-    """前後の空白を除き、空欄と重複を落とす（順番は保つ）"""
-    seen = set()
-    result = []
-    for raw in names or []:
-        name = ' '.join(str(raw).split())
-        if not name or name in seen:
-            continue
-        if len(name) > MAX_NAME_LENGTH:
-            raise DraftError(f'名前が長すぎます（{MAX_NAME_LENGTH}文字まで）: {name}')
-        seen.add(name)
-        result.append(name)
-    return result
+def clean_title(title: Optional[str]) -> str:
+    return ' '.join(str(title or '').split())[:60] or 'チーム分けドラフト'
 
 
-def build_config(title: str, team_count: int, participants: List[str], leader_candidates: Optional[List[str]]) -> Dict[str, Any]:
-    """参加者・リーダー候補・チーム数を検証して、lobby の状態に入れる値を作る"""
-    names = normalize_names(participants)
+def check_team_count(team_count: int) -> int:
+    team_count = int(team_count)
     if team_count < 2 or team_count > MAX_TEAMS:
         raise DraftError(f'チーム数は2〜{MAX_TEAMS}にしてください')
-    if len(names) > MAX_PARTICIPANTS:
-        raise DraftError(f'参加者は{MAX_PARTICIPANTS}人までです')
-    if len(names) < team_count * 2:
-        raise DraftError(f'{team_count}チームに分けるには参加者が{team_count * 2}人以上必要です（いま{len(names)}人）')
+    return team_count
 
-    participant_list = [{'id': f'p{i + 1}', 'name': n} for i, n in enumerate(names)]
-    id_by_name = {p['name']: p['id'] for p in participant_list}
 
-    if leader_candidates is None:
-        candidate_ids = [p['id'] for p in participant_list]
-    else:
-        candidate_ids = [id_by_name[n] for n in normalize_names(leader_candidates) if n in id_by_name]
-    if len(candidate_ids) < team_count:
-        raise DraftError(f'リーダー候補が{team_count}人以上必要です（いま{len(candidate_ids)}人）')
+def clean_name(raw: Any) -> str:
+    name = ' '.join(str(raw or '').split())
+    if not name:
+        raise DraftError('名前を入れてください')
+    if len(name) > MAX_NAME_LENGTH:
+        raise DraftError(f'名前が長すぎます（{MAX_NAME_LENGTH}文字まで）')
+    return name
 
-    clean_title = ' '.join(str(title or '').split())[:60] or 'チーム分けドラフト'
-    return {
-        'title': clean_title,
-        'team_count': team_count,
-        'participants': participant_list,
-        'leader_candidates': candidate_ids,
+
+def new_state(title: Optional[str], team_count: int) -> Dict[str, Any]:
+    """参加者0人の受付中の状態を作る"""
+    state = {
+        'phase': 'lobby',
+        'title': clean_title(title),
+        'team_count': check_team_count(team_count),
+        'participants': [],
+        'leader_candidates': [],
+        'seats': {},
+        'next_pid': 1,
     }
-
-
-def new_state(config: Dict[str, Any]) -> Dict[str, Any]:
-    state = {'phase': 'lobby'}
-    state.update(config)
     _clear_results(state)
     return state
+
+
+def start_problems(state: Dict[str, Any]) -> List[str]:
+    """抽選を始められない理由（画面にも同じ判定がある）"""
+    T = state['team_count']
+    n = len(state['participants'])
+    problems = []
+    if n < T * 2:
+        problems.append(f'{T}チームに分けるには参加者が{T * 2}人以上必要です（いま{n}人）')
+    if len(state['leader_candidates']) < T:
+        problems.append(f'リーダー候補が{T}人以上必要です（いま{len(state["leader_candidates"])}人）')
+    return problems
+
+
+def _add_participant(s: Dict[str, Any], raw_name: Any, token: Optional[str]) -> str:
+    name = clean_name(raw_name)
+    if any(p['name'] == name for p in s['participants']):
+        raise DraftError(f'「{name}」さんはもう参加しています', status=409)
+    if len(s['participants']) >= MAX_PARTICIPANTS:
+        raise DraftError(f'参加者は{MAX_PARTICIPANTS}人までです')
+    pid = f"p{s['next_pid']}"
+    s['next_pid'] += 1
+    s['participants'] = s['participants'] + [{'id': pid, 'name': name}]
+    # 最初は全員リーダー候補にし、やらない人は進行役が外す
+    s['leader_candidates'] = s['leader_candidates'] + [pid]
+    if token:
+        s['seats'] = {**s['seats'], pid: token}
+    return pid
+
+
+def _remove_participant(s: Dict[str, Any], pid: Any) -> None:
+    if not any(p['id'] == pid for p in s['participants']):
+        raise DraftError('その参加者は見つかりません', status=404)
+    s['participants'] = [p for p in s['participants'] if p['id'] != pid]
+    s['leader_candidates'] = [c for c in s['leader_candidates'] if c != pid]
+    s['seats'] = {k: v for k, v in s['seats'].items() if k != pid}
 
 
 def _clear_results(state: Dict[str, Any]) -> None:
@@ -102,6 +131,8 @@ def _clear_results(state: Dict[str, Any]) -> None:
     state['order'] = []
     state['order_roulette_at'] = None
     state['picks'] = []
+    state['bids'] = {}
+    state['r1_events'] = []
     state['draft_started_at'] = None
     state['done_at'] = None
 
@@ -111,13 +142,59 @@ def total_picks(state: Dict[str, Any]) -> int:
     return len(state['participants']) - state['team_count']
 
 
+def round1_done(state: Dict[str, Any]) -> bool:
+    return sum(1 for p in state['picks'] if p['round'] == 1) >= state['team_count']
+
+
+def pending_bidders(state: Dict[str, Any]) -> List[str]:
+    """1巡目の指名がまだ決まっていないリーダー（指名順の並び）"""
+    done = {p['leader'] for p in state['picks'] if p['round'] == 1}
+    return [lid for lid in (state['order'] or state['leaders']) if lid not in done]
+
+
+def sequential_leader(state: Dict[str, Any], k: int) -> str:
+    """2巡目以降の k 番目（0から）の指名をするリーダー。巡ごとに向きを逆にする"""
+    T = state['team_count']
+    rnd = 2 + k // T
+    pos = k % T
+    return state['order'][pos] if rnd % 2 == 0 else state['order'][T - 1 - pos]
+
+
 def current_leader(state: Dict[str, Any]) -> Optional[str]:
-    """いま指名する番のリーダーID（ドラフト中でなければ None）"""
+    """2巡目以降で、いま指名する番のリーダーID（1巡目の間やドラフト中でなければ None）"""
     if state['phase'] != 'drafting' or not state['order']:
         return None
-    if len(state['picks']) >= total_picks(state):
+    if len(state['picks']) >= total_picks(state) or not round1_done(state):
         return None
-    return state['order'][len(state['picks']) % len(state['order'])]
+    return sequential_leader(state, len(state['picks']) - state['team_count'])
+
+
+def _resolve_round1(s: Dict[str, Any], at: int, rng: random.Random) -> None:
+    """そろった1巡目の指名を公開する。被った選手はくじで交渉権を決め、外れた人は次の再指名に回す"""
+    bidders = pending_bidders(s)
+    entries = [{'leader': lid, 'player': s['bids'][lid]} for lid in bidders]
+    by_player: Dict[str, List[str]] = {}
+    for e in entries:
+        by_player.setdefault(e['player'], []).append(e['leader'])
+    contests = []
+    winners = {}
+    for player, leaders in by_player.items():
+        if len(leaders) == 1:
+            winners[leaders[0]] = player
+        else:
+            win = rng.choice(leaders)
+            winners[win] = player
+            contests.append({'player': player, 'leaders': leaders, 'winner': win})
+    s['picks'] = s['picks'] + [
+        {'leader': lid, 'player': winners[lid], 'round': 1, 'at': at} for lid in bidders if lid in winners
+    ]
+    s['r1_events'] = s['r1_events'] + [{
+        'attempt': len(s['r1_events']) + 1,
+        'at': at,
+        'bids': entries,
+        'contests': contests,
+    }]
+    s['bids'] = {}
 
 
 def available_ids(state: Dict[str, Any]) -> List[str]:
@@ -130,38 +207,93 @@ def apply_action(
     action: str,
     *,
     is_host: bool,
+    seat: Optional[str] = None,
     payload: Optional[Dict[str, Any]] = None,
     now: Optional[int] = None,
     rng: Optional[random.Random] = None,
 ) -> Dict[str, Any]:
-    """操作を1つ適用した新しい状態を返す（引数の state は変えない）"""
+    """操作を1つ適用した新しい状態を返す（引数の state は変えない）
+
+    seat は操作した端末が参加している参加者ID（合言葉から判定したもの。参加していなければ None）。
+    join のときは、ルーターが作った合言葉を payload['token'] に入れて渡す。
+    """
     payload = payload or {}
     now = now if now is not None else now_ms()
     rng = rng or random.SystemRandom()
-    s = {k: (list(v) if isinstance(v, list) else v) for k, v in state.items()}
+    s = {k: (list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v) for k, v in state.items()}
+    # 参加受付ができる前に作ったドラフトには seats / next_pid が無いので補う
+    s.setdefault('seats', {})
+    # プロ野球式の1巡目ができる前に作ったドラフトには bids / r1_events が無いので補う
+    s.setdefault('bids', {})
+    s.setdefault('r1_events', [])
+    if 'next_pid' not in s:
+        s['next_pid'] = max([int(p['id'][1:]) for p in s['participants'] if p['id'][1:].isdigit()] or [0]) + 1
     phase = s['phase']
 
     def require_host():
         if not is_host:
             raise DraftError('進行役の端末でだけ操作できます', status=403)
 
+    def require_lobby(message: str):
+        if phase != 'lobby':
+            raise DraftError(message)
+
+    if action == 'join':
+        require_lobby('参加の受付は締め切りました')
+        if seat:
+            name = next((p['name'] for p in s['participants'] if p['id'] == seat), '')
+            raise DraftError(f'この端末は「{name}」さんとして参加しています', status=409)
+        _add_participant(s, payload.get('name'), payload.get('token'))
+        return s
+
+    if action == 'leave':
+        require_lobby('抽選が始まったので、参加をやめられません。進行役に伝えてください')
+        if not seat:
+            raise DraftError('この端末では参加していません', status=403)
+        _remove_participant(s, seat)
+        return s
+
+    if action == 'add':
+        # スマホを持っていない人などを、進行役が代わりに参加させる
+        require_host()
+        require_lobby('参加者を変えられるのは、くじ引きを始める前だけです')
+        _add_participant(s, payload.get('name'), None)
+        return s
+
+    if action == 'remove':
+        require_host()
+        require_lobby('参加者を変えられるのは、くじ引きを始める前だけです')
+        _remove_participant(s, payload.get('player'))
+        return s
+
+    if action == 'set_candidate':
+        require_host()
+        require_lobby('リーダー候補を変えられるのは、くじ引きを始める前だけです')
+        pid = payload.get('player')
+        if not any(p['id'] == pid for p in s['participants']):
+            raise DraftError('その参加者は見つかりません', status=404)
+        others = [c for c in s['leader_candidates'] if c != pid]
+        # 参加順に並べておく（画面の並びと揃える）
+        on = set(others) | ({pid} if payload.get('on') else set())
+        s['leader_candidates'] = [p['id'] for p in s['participants'] if p['id'] in on]
+        return s
+
     if action == 'configure':
         require_host()
-        if phase != 'lobby':
-            raise DraftError('参加者を変えられるのは、くじ引きを始める前だけです')
-        config = build_config(
-            payload.get('title', s['title']),
-            int(payload.get('team_count', s['team_count'])),
-            payload.get('participants') or [],
-            payload.get('leader_candidates'),
-        )
-        s.update(config)
+        require_lobby('設定を変えられるのは、くじ引きを始める前だけです')
+        if 'title' in payload:
+            s['title'] = clean_title(payload.get('title'))
+        if 'team_count' in payload:
+            s['team_count'] = check_team_count(payload['team_count'])
         return s
 
     if action == 'start_lottery':
         require_host()
         if phase != 'lobby':
             raise DraftError('リーダーのくじ引きはもう始まっています')
+        problems = start_problems(s)
+        if problems:
+            raise DraftError(problems[0])
         s['leaders'] = rng.sample(s['leader_candidates'], s['team_count'])
         s['leader_lottery_at'] = now + START_DELAY_MS
         s['phase'] = 'leader_lottery'
@@ -186,17 +318,44 @@ def apply_action(
         s['phase'] = 'drafting'
         return s
 
+    if action == 'bid':
+        # 1巡目の指名。全員そろうまで中身は公開しない。そろう前なら出し直せる
+        if phase != 'drafting':
+            raise DraftError('いまは指名できません')
+        if round1_done(s):
+            raise DraftError('1巡目の指名は終わりました', status=409)
+        attempt = payload.get('attempt')
+        if attempt is not None and int(attempt) != len(s['r1_events']):
+            raise DraftError('指名の公開が先に済みました。画面を確認してください', status=409)
+        # 進行役は、端末を持っていないリーダーの代わりに指名できる
+        leader = payload.get('leader') if is_host and payload.get('leader') else seat
+        if leader not in pending_bidders(s):
+            raise DraftError('あなたはいま指名できません', status=403)
+        player = payload.get('player')
+        if player not in available_ids(s):
+            raise DraftError('その人はもう指名されています', status=409)
+        s['bids'] = {**s['bids'], leader: player}
+        if all(lid in s['bids'] for lid in pending_bidders(s)):
+            # 全員の画面が受け取れるよう、少し先の時刻から一斉公開する
+            _resolve_round1(s, now + START_DELAY_MS, rng)
+            if len(s['picks']) >= total_picks(s):
+                s['phase'] = 'done'
+                s['done_at'] = s['r1_events'][-1]['at']
+        return s
+
     if action == 'pick':
         if phase != 'drafting':
             raise DraftError('いまは指名できません')
+        if not round1_done(s):
+            raise DraftError('1巡目は全員が同時に指名します')
         # 画面の表示が古いまま押されたときに、別の巡の指名として入らないようにする。
         # 番の判定より先に見て、二重に押したときも「先に入った」と伝える
         expected = payload.get('pick_index')
         if expected is not None and int(expected) != len(s['picks']):
             raise DraftError('ほかの指名が先に入りました。画面を確認してください', status=409)
         leader = current_leader(s)
-        actor = payload.get('actor')
-        if not is_host and actor != leader:
+        # 本人の端末（参加したときの合言葉）か、進行役だけが指名できる
+        if not is_host and seat != leader:
             raise DraftError('あなたの指名の番ではありません', status=403)
         player = payload.get('player')
         if player not in available_ids(s):
@@ -205,7 +364,7 @@ def apply_action(
         s['picks'] = s['picks'] + [{
             'leader': leader,
             'player': player,
-            'round': index // s['team_count'] + 1,
+            'round': 2 + (index - s['team_count']) // s['team_count'],
             'at': now,
         }]
         if len(s['picks']) >= total_picks(s):
@@ -215,9 +374,18 @@ def apply_action(
 
     if action == 'undo':
         require_host()
-        if phase not in ('drafting', 'done') or not s['picks']:
+        if phase not in ('drafting', 'done') or not (s['picks'] or s['bids']):
             raise DraftError('取り消せる指名がありません')
-        s['picks'] = s['picks'][:-1]
+        if s['picks'] and s['picks'][-1]['round'] >= 2:
+            s['picks'] = s['picks'][:-1]
+        elif s['r1_events']:
+            # 1巡目は、直前の一斉公開をまるごと取り消して、その回の指名からやり直す
+            last = s['r1_events'][-1]
+            s['r1_events'] = s['r1_events'][:-1]
+            s['picks'] = [p for p in s['picks'] if not (p['round'] == 1 and p['at'] == last['at'])]
+            s['bids'] = {}
+        else:
+            s['bids'] = {}
         s['phase'] = 'drafting'
         s['done_at'] = None
         return s

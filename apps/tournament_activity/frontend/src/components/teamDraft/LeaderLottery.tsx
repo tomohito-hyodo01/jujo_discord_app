@@ -20,10 +20,11 @@ export default function LeaderLottery({ draft, now }: { draft: DraftState; now: 
   const finished = step >= T
   const revealed = elapsed < 0 ? 0 : finished ? T : step + (tau >= LOTTERY_SPIN_MS ? 1 : 0)
 
-  // スロットに流す名前の並び。全員の画面で同じになるよう、ドラフトIDと何人目かで決める
+  // スロットに流す名前の並び。全員の画面で同じになるよう、ドラフトIDと何人目かで決める。
+  // だれがリーダー候補かは参加者に見せないので、候補だけでなく参加者全員の名前を流す
   const reels = useMemo(() => draft.leaders.map((target, i) => {
     const taken = new Set(draft.leaders.slice(0, i))
-    const pool = draft.leader_candidates.filter(id => !taken.has(id))
+    const pool = draft.participants.map(p => p.id).filter(id => !taken.has(id))
     const rand = seededRandom(`${draft.id}-lottery-${i}`)
     const seq: string[] = []
     for (let k = 0; k < TICKS + 3; k++) {
@@ -35,7 +36,7 @@ export default function LeaderLottery({ draft, now }: { draft: DraftState; now: 
       seq.push(k === TICKS ? target : pick)
     }
     return seq.map(id => names.get(id) ?? '')
-  }), [draft.id, draft.leaders, draft.leader_candidates, names])
+  }), [draft.id, draft.leaders, draft.participants, names])
 
   const spinning = !finished && elapsed >= 0 && tau < LOTTERY_SPIN_MS
   const burstKey = elapsed < 0 ? null : finished ? 'lottery-done' : tau >= LOTTERY_SPIN_MS ? `lottery-${step}` : null
@@ -46,7 +47,7 @@ export default function LeaderLottery({ draft, now }: { draft: DraftState; now: 
       <div className="td-stage-title">
         <span className="td-badge">LEADER DRAW</span>
         <h2>リーダー抽選</h2>
-        <p>{draft.leader_candidates.length}人の候補から{T}人を選びます</p>
+        <p>参加者{draft.participants.length}人の中から{T}人を選びます</p>
       </div>
 
       <div className="td-leader-slots">

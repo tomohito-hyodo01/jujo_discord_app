@@ -43,7 +43,7 @@ export default function OrderRoulette({ draft, now }: { draft: DraftState; now: 
       <div className="td-stage-title">
         <span className="td-badge">DRAFT ORDER</span>
         <h2>指名順ルーレット</h2>
-        <p>1巡目から{Math.ceil((draft.participants.length - T) / T)}巡目まで、この順番で指名します</p>
+        <p>1巡目は全リーダーが同時に指名。2巡目はこの順番、3巡目は逆の順番…と巡ごとに折り返します</p>
       </div>
 
       <div className="td-roulette-layout">
