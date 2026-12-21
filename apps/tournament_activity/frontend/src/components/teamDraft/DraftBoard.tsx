@@ -4,10 +4,11 @@ import {
   availableIds, clamp01, currentLeader, easeOutCubic, nameMap, pendingBidders, r1EventEndsAt, r1StepCount,
   r1StepReadyAt, r1SummaryAt, currentSimRound, lossCounts, priorityOrder, simRounds, slotCounts,
   openPairs, pairingEndsAt, positionOf, turnsTaken, POSITION_LABEL,
-  PAIR_SHUFFLE_MS, PAIR_SETTLE_STEP_MS, teamColor, totalRounds,
+  PAIR_SHUFFLE_MS, PAIR_SETTLE_STEP_MS, R1_CARD_MS, teamColor, totalRounds,
 } from '../../utils/teamDraft'
 import { Confetti, HostStepButton, Spinner } from './effects'
 import { PositionTag } from './NameInput'
+import { Avatar } from './Avatar'
 
 interface Props {
   draft: DraftState
@@ -285,6 +286,10 @@ function Round1Reveal({ draft, ev, now, names, onHost }: {
   const end = r1EventEndsAt(ev)
   const fade = Number.isFinite(end) && now > end - 450 ? Math.max(0, (end - now) / 450) : 1
 
+  // いま発表しているカード（めくってから R1_CARD_MS のあいだ全画面で大きく出す）
+  const lastShown = Math.min(steps.length, n) - 1
+  const spotlight = lastShown >= 0 && now < at(lastShown) + R1_CARD_MS - 150 ? lastShown : -1
+
   // めくり終わったあとは次が無いので、ボタンも文言も出さない
   const nextLabel = complete
     ? ''
@@ -306,15 +311,20 @@ function Round1Reveal({ draft, ev, now, names, onHost }: {
             const color = teamColor(draft, b.leader)
             const dup = dupPlayers.has(b.player) && cardsAllShown
             const lost = lostLeaders.has(b.leader)
+            // 枠を光らせるのは、いちばん新しく発表したチームだけ。まだのチームは控えめな枠
+            const current = shown && i === lastShown && !cardsAllShown
             return (
               <div
                 key={b.leader}
-                className={`td-r1-card ${lost ? 'td-r1-lost' : ''} ${!shown && i === steps.length ? 'td-pulse' : ''}`}
+                className={`td-r1-card ${shown ? '' : 'td-r1-closed'} ${current ? 'td-r1-current' : ''} ${lost ? 'td-r1-lost' : ''}`}
                 style={{ ['--team' as string]: color }}
               >
                 <div className="td-r1-team">{names.get(b.leader)} チーム</div>
                 {shown ? (
-                  <div className="td-r1-player td-flip-in">{names.get(b.player)}</div>
+                  <div className="td-r1-player td-flip-in">
+                    <Avatar draft={draft} pid={b.player} size={46} ring={color} />
+                    <span>{names.get(b.player)}</span>
+                  </div>
                 ) : (
                   <div className="td-r1-player td-r1-hidden">？</div>
                 )}
@@ -324,6 +334,19 @@ function Round1Reveal({ draft, ev, now, names, onHost }: {
             )
           })}
         </div>
+
+        {spotlight >= 0 && (
+          <PlayerSpotlight
+            key={`${ev.attempt}-${spotlight}`}
+            draft={draft}
+            leader={ev.bids[spotlight].leader}
+            players={[ev.bids[spotlight].player]}
+            heading={`第${round}巡　選択希望選手`}
+            names={names}
+            elapsed={now - at(spotlight)}
+            duration={R1_CARD_MS - 150}
+          />
+        )}
 
         {contestIdx >= 0 && !summary && (
           <ContestLottery
@@ -364,6 +387,51 @@ function Round1Reveal({ draft, ev, now, names, onHost }: {
           onClick={() => onHost({ action: 'next_reveal', step: steps.length })}
         />
       )}
+    </div>
+  )
+}
+
+/**
+ * 指名の発表（全画面）。チーム色の光が放射し、顔写真と名前が叩きつけられるように出る。
+ * 一斉公開のカードをめくったときと、4巡目以降のペアの発表で使う。
+ */
+function PlayerSpotlight({ draft, leader, players, heading, names, elapsed, duration }: {
+  draft: DraftState
+  leader: string
+  players: string[]
+  heading: string
+  names: Map<string, string>
+  elapsed: number
+  duration: number
+}) {
+  const color = teamColor(draft, leader)
+  const hit = elapsed >= 650
+  const fadeOut = elapsed > duration - 350 ? Math.max(0, (duration - elapsed) / 350) : 1
+  const size = players.length > 1 ? 150 : 210
+  return (
+    <div className="td-spot" style={{ opacity: fadeOut, ['--team' as string]: color }}>
+      <div className="td-spot-rays" />
+      {hit && <Confetti burstKey={`spot-${leader}-${players.join('-')}`} colors={[color, '#ffffff', '#fde047']} origin={0.45} />}
+      <div className="td-spot-inner">
+        <div className="td-spot-heading">{heading}</div>
+        <div className="td-spot-team td-slide-in">
+          <span className="td-team-dot" style={{ background: color }} />
+          {names.get(leader)} チーム
+        </div>
+        <div className="td-spot-faces">
+          {players.map((pid, k) => {
+            const pos = positionOf(draft, pid)
+            return (
+              <div key={pid} className={`td-spot-face ${hit ? 'td-spot-hit' : 'td-spot-wait'}`} style={{ animationDelay: `${k * 120}ms` }}>
+                <Avatar draft={draft} pid={pid} size={size} ring={color} />
+                {players.length > 1 && pos && <div className="td-reveal-pos">{POSITION_LABEL[pos]}</div>}
+                <div className="td-spot-name">{hit ? names.get(pid) : '・・・'}</div>
+              </div>
+            )
+          })}
+        </div>
+        {hit && <div className="td-spot-banner">獲得！</div>}
+      </div>
     </div>
   )
 }
@@ -527,85 +595,133 @@ function PickScreen({ draft, names, leader, roundLabel, proxy, available, pairs,
 }
 
 /**
- * ペア分けの演出（全員の画面に同時に出る）。はじめは全員の名前が高速で入れ替わり、
- * 1組ずつ止まってペアが決まる。並びは時刻から決めるので、どの端末でも同じ動きになる。
+ * ペア分けの演出（全員の画面に同時に出る）。カードのシャッフルのように、
+ * 全員の札が中央の山に集まって左右に切り混ぜられ、そのあと2枚ずつペアの枠へ配られてめくれる。
+ * 動きは時刻だけから決めるので、どの端末でも同じになる。
  */
 function PairShuffle({ draft, now, names }: { draft: DraftState; now: number; names: Map<string, string> }) {
   const pairs = draft.pairs ?? []
   const e = now - (draft.pairing_at ?? now)
-  const everyone = pairs.flat()
-  const tick = Math.floor(e / 70)
-  const settled = (i: number) => e >= PAIR_SHUFFLE_MS + (i + 1) * PAIR_SETTLE_STEP_MS
-  const doneCount = pairs.filter((_, i) => settled(i)).length
-  const all = doneCount === pairs.length
-  const spin = (i: number, k: number) => everyone[(tick * 7 + i * 5 + k * 11) % everyone.length]
+  const cards = pairs.flatMap((pair, j) => pair.map((pid, k) => ({ pid, j, k })))
+  const N = cards.length
+
+  // 並べ方: 上に山、下にペアの枠を並べる
+  const CW = 108, CH = 62, GAP = 10
+  const W = Math.min(typeof window !== 'undefined' ? window.innerWidth * 0.94 : 860, 860)
+  const slotW = CW * 2 + 18
+  const cols = Math.max(1, Math.floor((W + GAP) / (slotW + GAP)))
+  const deckX = W / 2 - CW / 2
+  const deckY = 10
+  const slotTop = deckY + CH + 56
+  const slotPos = (j: number) => {
+    const row = Math.floor(j / cols)
+    const inRow = Math.min(cols, pairs.length - row * cols)
+    const left = (W - (inRow * slotW + (inRow - 1) * GAP)) / 2
+    return { x: left + (j % cols) * (slotW + GAP), y: slotTop + row * (CH + 34) }
+  }
+  const H = slotTop + Math.ceil(pairs.length / cols) * (CH + 34)
+
+  const DEAL_FROM = PAIR_SHUFFLE_MS
+  const dealAt = (j: number, k: number) => DEAL_FROM + j * PAIR_SETTLE_STEP_MS + k * 160
+  const FLY_MS = 420
+  const doneCount = pairs.filter((_, j) => e >= dealAt(j, 1) + FLY_MS).length
+  const all = pairs.length > 0 && doneCount === pairs.length
+  const shuffling = e < DEAL_FROM
+
+  // 札の位置: 集まる → 左右に切り混ぜる → ペアの枠へ飛ぶ
+  const place = (c: { pid: string; j: number; k: number }, idx: number) => {
+    const t0 = dealAt(c.j, c.k)
+    if (e >= t0) {
+      const p = easeOutCubic(clamp01((e - t0) / FLY_MS))
+      const s = slotPos(c.j)
+      const tx = s.x + 6 + c.k * (CW + 6)
+      const ty = s.y + 0
+      return { x: deckX + (tx - deckX) * p, y: deckY + (ty - deckY) * p, rot: (1 - p) * (idx % 2 ? 14 : -14), z: 100 + idx, face: p > 0.55 }
+    }
+    // 集まる（最初の0.4秒）
+    const gather = easeOutCubic(clamp01(e / 400))
+    const startX = deckX + ((idx % 7) - 3) * 70
+    const startY = deckY + 40 + Math.floor(idx / 7) * 20
+    // 切り混ぜ: 札を左右2つの山に分けては重ねる、を高速で繰り返す
+    const phase = e / 260 + (idx * 2.399) % 6.28
+    const side = idx % 2 === 0 ? -1 : 1
+    const spread = shuffling ? Math.abs(Math.sin(phase)) * 120 : 0
+    const lift = Math.sin(phase * 2) * 6
+    const sx = deckX + side * spread
+    const sy = deckY + lift - (idx % 5)
+    const x = startX + (sx - startX) * gather
+    const y = startY + (sy - startY) * gather
+    // 重なり順も入れ替えて、混ざっているように見せる
+    const z = Math.floor((Math.sin(phase + idx) + 1) * 40)
+    return { x, y, rot: shuffling ? Math.sin(phase * 1.3) * 10 * side : 0, z, face: false }
+  }
+
   return (
-    <div className="td-reveal-overlay" style={{ ['--team' as string]: '#a855f7' }}>
+    <div className="td-reveal-overlay td-pairs-overlay" style={{ ['--team' as string]: '#a855f7' }}>
       {all && <Confetti burstKey={`pairs-${draft.pairing_at}`} colors={['#38bdf8', '#f472b6', '#fde047']} origin={0.4} />}
       <div className="td-reveal-inner td-pair-inner">
-        <div className="td-reveal-header td-slide-down">🔀 ランダムペア</div>
-        <div className="td-reveal-kicker">{all ? 'ペアが決まりました！' : `ペアを組んでいます…（${doneCount} / ${pairs.length}）`}</div>
-        <div className="td-pair-shuffle">
-          {pairs.map((pair, i) => (
-            <div key={i} className={`td-pair-card ${settled(i) ? 'td-pair-settled td-slam' : 'td-pair-spinning'}`}>
-              {pair.map((id, k) => {
-                const shown = settled(i) ? id : spin(i, k)
-                return (
-                  <span key={k} className="td-pair-member">
-                    <PositionTag position={settled(i) ? positionOf(draft, id) : null} />{names.get(shown)}
-                  </span>
-                )
-              })}
-            </div>
-          ))}
+        <div className="td-reveal-header td-slide-down">🃏 ランダムペア</div>
+        <div className="td-reveal-kicker">
+          {shuffling ? 'シャッフル中…' : all ? 'ペアが決まりました！' : `ペアを配っています…（${doneCount} / ${pairs.length}）`}
         </div>
+        <div className="td-deal" style={{ width: W, height: H }}>
+          {pairs.map((pair, j) => {
+            const s = slotPos(j)
+            const filled = e >= dealAt(j, pair.length - 1) + FLY_MS
+            return (
+              <div
+                key={`slot-${j}`}
+                className={`td-deal-slot ${filled ? 'td-deal-slot-done' : ''}`}
+                style={{ left: s.x, top: s.y - 4, width: slotW, height: CH + 8 }}
+              />
+            )
+          })}
+          {cards.map((c, idx) => {
+            const pos = place(c, idx)
+            return (
+              <div
+                key={c.pid}
+                className={`td-deal-card ${pos.face ? 'td-deal-face' : 'td-deal-back'}`}
+                style={{ width: CW, height: CH, zIndex: pos.z, transform: `translate(${pos.x}px, ${pos.y}px) rotate(${pos.rot}deg)` }}
+              >
+                {pos.face ? (
+                  <>
+                    <Avatar draft={draft} pid={c.pid} size={30} />
+                    <span className="td-deal-name">
+                      <PositionTag position={positionOf(draft, c.pid)} />
+                      {names.get(c.pid)}
+                    </span>
+                  </>
+                ) : (
+                  <span className="td-deal-back-mark">🎾</span>
+                )}
+              </div>
+            )
+          })}
+        </div>
+        {N === 0 && <div className="td-hint">ペアにする人がいません</div>}
       </div>
     </div>
   )
 }
 
-/** 指名の発表（全員の画面に同時に出る）。ペアなら2人を並べて出す */
+/** 4巡目以降の指名の発表（全員の画面に同時に出る）。ペアなら2人を並べて出す */
 function PickReveal({ draft, picks, now, names }: {
   draft: DraftState; picks: DraftPick[]; now: number; names: Map<string, string>
 }) {
   const pick = picks[0]
-  const e = now - pick.at
-  const color = teamColor(draft, pick.leader)
-  const named = e >= 1500
-  const fade = e > PICK_REVEAL_MS - 450 ? Math.max(0, (PICK_REVEAL_MS - e) / 450) : 1
   const inRound = pick.turn !== undefined ? (pick.turn % draft.team_count) + 1 : null
-  const key = `pick-${pick.at}-${pick.player}`
   return (
-    <div className="td-reveal-overlay" style={{ opacity: fade, ['--team' as string]: color }}>
-      {named && <Confetti burstKey={key} colors={[color, '#ffffff', '#fde047']} origin={0.6} />}
-      <div className="td-reveal-inner">
-        <div className="td-reveal-header td-slide-down">第{pick.round}巡{inRound !== null && `　第${inRound}指名`}</div>
-        <div className="td-reveal-team td-slide-in">
-          <span className="td-team-dot" style={{ background: color }} />
-          {names.get(pick.leader)} チーム
-        </div>
-        <div className="td-reveal-kicker">{picks.length > 1 ? '指名ペア' : '選択希望選手'}</div>
-        <div className="td-reveal-stage">
-          {named && <div className="td-reveal-rays" />}
-          {named ? (
-            <div className={picks.length > 1 ? 'td-reveal-pair' : undefined}>
-              {picks.map(p => {
-                const pos = positionOf(draft, p.player)
-                return (
-                  <div key={p.player} className="td-reveal-player td-slam">
-                    {picks.length > 1 && pos && <div className="td-reveal-pos">{POSITION_LABEL[pos]}</div>}
-                    {names.get(p.player)}
-                  </div>
-                )
-              })}
-            </div>
-          ) : (
-            <div className="td-reveal-drum">
-              <span>・</span><span>・</span><span>・</span>
-            </div>
-          )}
-        </div>
-      </div>
+    <div className="td-reveal-overlay" style={{ ['--team' as string]: teamColor(draft, pick.leader) }}>
+      <PlayerSpotlight
+        draft={draft}
+        leader={pick.leader}
+        players={picks.map(p => p.player)}
+        heading={`第${pick.round}巡${inRound !== null ? `　第${inRound}指名` : ''}${picks.length > 1 ? '　指名ペア' : ''}`}
+        names={names}
+        elapsed={now - pick.at}
+        duration={PICK_REVEAL_MS}
+      />
     </div>
   )
 }

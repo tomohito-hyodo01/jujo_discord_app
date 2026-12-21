@@ -19,6 +19,8 @@ export interface DraftParticipant {
   name: string
   /** 前衛・後衛。前の版で参加した人は無い（どちらとしても扱う） */
   position?: Position | null
+  /** 顔写真の版の番号（登録していなければ無い） */
+  photo?: number | null
 }
 
 export interface DraftPick {
@@ -78,7 +80,8 @@ export const ROULETTE_SPIN_MS = 4200
 // 指名の発表
 export const PICK_REVEAL_MS = 5200
 // 1巡目の一斉公開: 進行役が押すたびに1チームめくる → 重複のくじを1件ずつ回す → まとめ
-export const R1_CARD_MS = 900
+// めくった指名は全画面で大きく発表する。そのあいだは次をめくれない
+export const R1_CARD_MS = 3000
 export const R1_CONTEST_SPIN_FROM = 1200
 export const R1_CONTEST_SPIN_MS = 3200
 export const R1_SUMMARY_MS = 3200
@@ -232,9 +235,9 @@ export function openPairs(s: DraftState): string[][] {
   return (s.pairs ?? []).filter(pair => !pair.some(id => taken.has(id)))
 }
 
-// ペア分けの演出: しばらく全員の名前を高速でシャッフルし、1組ずつ止めていく
-export const PAIR_SHUFFLE_MS = 1600
-export const PAIR_SETTLE_STEP_MS = 380
+// ペア分けの演出: 全員の札を山にしてカードのように混ぜ、2枚ずつペアの枠へ配っていく
+export const PAIR_SHUFFLE_MS = 3000
+export const PAIR_SETTLE_STEP_MS = 520
 export const PAIR_HOLD_MS = 2600
 
 /** ペア分けの演出が終わる時刻（ペアがまだ無ければ null） */

@@ -404,6 +404,20 @@ def apply_action(
         _remove_participant(s, payload.get('player'))
         return s
 
+    if action == 'set_photo':
+        # 顔写真を登録した印（写真そのものは別の表に置き、ここには版の番号だけ持つ）。本人か進行役だけ
+        pid = payload.get('player')
+        if not is_host and seat != pid:
+            raise DraftError('自分の写真だけ登録できます', status=403)
+        if not any(p['id'] == pid for p in s['participants']):
+            raise DraftError('その参加者は見つかりません', status=404)
+        photo = payload.get('photo')
+        s['participants'] = [
+            ({**p, 'photo': int(photo)} if photo else {k: v for k, v in p.items() if k != 'photo'}) if p['id'] == pid else p
+            for p in s['participants']
+        ]
+        return s
+
     if action == 'set_position':
         # 前衛・後衛を変える。本人の端末か進行役だけ。ペアを組む前の受付中だけ
         require_lobby('前衛・後衛を変えられるのは、くじ引きを始める前だけです')

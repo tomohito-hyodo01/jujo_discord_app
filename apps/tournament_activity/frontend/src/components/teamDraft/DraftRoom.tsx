@@ -11,6 +11,7 @@ import OrderRoulette from './OrderRoulette'
 import DraftBoard from './DraftBoard'
 import TeamAnnounce from './TeamAnnounce'
 import NameInput, { PositionSwitch, PositionTag } from './NameInput'
+import { Avatar, PhotoButton } from './Avatar'
 
 /**
  * 1つのドラフトの画面。参加者用URL（?id=）を知っている人は誰でも見られる。
@@ -19,7 +20,7 @@ import NameInput, { PositionSwitch, PositionTag } from './NameInput'
  * 端末（作った端末・管理用URLを開いた端末）でだけ出す。
  */
 export default function DraftRoom({ id, adminView }: { id: string; adminView: boolean }) {
-  const { draft, error, serverNow, act } = useDraft(id)
+  const { draft, error, serverNow, act, uploadPhoto } = useDraft(id)
   const [hostToken, setHostToken] = useState(() => localStorage.getItem(hostKey(id)))
   const [claiming, setClaiming] = useState(() => adminView && !localStorage.getItem(hostKey(id)))
 
@@ -90,7 +91,10 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
 
       <main>
         {draft.phase === 'lobby' && (
-          <Lobby draft={draft} isHost={isHost} me={me} myName={myName ?? null} act={act} tokens={tokens} onSeat={saveSeat} />
+          <Lobby
+            draft={draft} isHost={isHost} me={me} myName={myName ?? null} act={act} tokens={tokens} onSeat={saveSeat}
+            uploadPhoto={uploadPhoto}
+          />
         )}
         {draft.phase === 'leader_lottery' && <LeaderLottery draft={draft} now={now} onHost={hostAct} />}
         {draft.phase === 'order_roulette' && <OrderRoulette draft={draft} now={now} onHost={hostAct} />}
@@ -141,7 +145,10 @@ function startProblems(d: DraftState): string[] {
   return problems
 }
 
-function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
+type UploadPhoto = (player: string, photo: Blob, tokens: { host?: string | null; seat?: string | null }) => Promise<string | null>
+
+function Lobby({ draft, isHost, me, myName, act, tokens, onSeat, uploadPhoto }: {
+  uploadPhoto: UploadPhoto
   draft: DraftState
   isHost: boolean
   me: Seat | null
@@ -153,11 +160,18 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
   const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState('')
 
-  const join = async (name: string, position: string) => {
+  const join = async (name: string, position: string, photo: Blob | null) => {
     const { error: err, data } = await act({ action: 'join', name, position }, tokens)
     if (err) return err
     const s = data?.seat as Seat | undefined
-    if (s) onSeat(s)
+    if (s) {
+      onSeat(s)
+      // 参加はできたので、写真が送れなくても参加は取り消さない（あとから登録し直せる）
+      if (photo) {
+        const photoErr = await uploadPhoto(s.id, photo, { seat: s.token })
+        if (photoErr) setError(`参加しました。写真は登録できませんでした：${photoErr}`)
+      }
+    }
     return null
   }
 
@@ -182,6 +196,14 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
         <div className="td-welcome td-joined td-pop-in">
           <div className="td-welcome-title">✅ {myName} さんとして参加しました</div>
           <p className="td-hint">このまま画面を開いて待っていてください。リーダーに選ばれたら、自分の番にこの端末から指名します。</p>
+          <div className="td-photo-row">
+            <Avatar draft={draft} pid={me.id} size={56} />
+            <PhotoButton
+              label={draft.participants.find(p => p.id === me.id)?.photo ? '写真を変える' : '顔写真を付ける（発表で大きく出ます）'}
+              disabled={leaving}
+              onPick={async blob => setError((await uploadPhoto(me.id, blob, tokens)) ?? '')}
+            />
+          </div>
           <div className="td-hint" style={{ marginTop: 4 }}>あなたのポジション（押すと変えられます）</div>
           <PositionSwitch
             position={draft.participants.find(p => p.id === me.id)?.position}
@@ -207,13 +229,13 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
       </div>
 
       {isHost ? (
-        <HostEntryList draft={draft} act={act} tokens={tokens} />
+        <HostEntryList draft={draft} act={act} tokens={tokens} uploadPhoto={uploadPhoto} />
       ) : (
         // 参加者には、だれがリーダー候補かは見せない（抽選の前に結果の見当がつかないように）
         <div className="td-lobby-grid">
           {draft.participants.map(p => (
-            <span key={p.id} className={`td-chip td-pop-in ${p.id === me?.id ? 'td-chip-me' : ''}`}>
-              {p.name}<PositionTag position={p.position} />
+            <span key={p.id} className={`td-chip td-chip-face td-pop-in ${p.id === me?.id ? 'td-chip-me' : ''}`}>
+              <Avatar draft={draft} pid={p.id} size={22} />{p.name}<PositionTag position={p.position} />
             </span>
           ))}
         </div>
@@ -226,7 +248,8 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
 }
 
 /** 進行役の受付一覧。リーダー候補の付け外し、外す、代わりに追加 */
-function HostEntryList({ draft, act, tokens }: {
+function HostEntryList({ draft, act, tokens, uploadPhoto }: {
+  uploadPhoto: UploadPhoto
   draft: DraftState
   act: DraftAct
   tokens: { host: string | null; seat: string | null }
@@ -253,7 +276,18 @@ function HostEntryList({ draft, act, tokens }: {
           const isCandidate = candidates.has(p.id)
           return (
             <div key={p.id} className={`td-setup-row td-pop-in ${isCandidate ? 'td-row-candidate' : ''}`}>
+              <Avatar draft={draft} pid={p.id} size={28} />
               <span className="td-entry-name">{p.name}</span>
+              <PhotoButton
+                small
+                label={p.photo ? '写真' : '＋写真'}
+                disabled={busy === p.id}
+                onPick={async blob => {
+                  setBusy(p.id)
+                  setError((await uploadPhoto(p.id, blob, tokens)) ?? '')
+                  setBusy(null)
+                }}
+              />
               <PositionSwitch
                 small
                 position={p.position}
@@ -287,7 +321,17 @@ function HostEntryList({ draft, act, tokens }: {
         <div className="td-pool-head">スマホを持っていない人を代わりに追加</div>
         <NameInput
           submitLabel="追加"
-          onSubmit={async (name, position) => (await act({ action: 'add', name, position }, tokens)).error}
+          onSubmit={async (name, position, photo) => {
+            const { error: err, data } = await act({ action: 'add', name, position }, tokens)
+            if (err) return err
+            if (photo) {
+              // 追加した人のIDは、返ってきた参加者一覧の最後の同じ名前の人
+              const added = ((data?.participants ?? []) as { id: string; name: string }[]).filter(p => p.name === name).pop()
+              const photoErr = added ? await uploadPhoto(added.id, photo, tokens) : '追加した人が見つかりません'
+              if (photoErr) return `追加しました。写真は登録できませんでした：${photoErr}`
+            }
+            return null
+          }}
         />
       </div>
     </div>

@@ -14,13 +14,14 @@
 監査ログでは main.py の _redact で伏せる。前の版の画面のために、ヘッダーでも受け付ける。
 """
 
+import base64
 import hmac
 import json
 import secrets
 from typing import Optional
 
 import aiomysql
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, File, Form, Header, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
 from api.database import db
@@ -29,6 +30,10 @@ from api import team_draft_logic as logic
 router = APIRouter()
 
 TABLE = 'team_draft'
+PHOTO_TABLE = 'team_draft_photo'
+# 顔写真は画面で 320px 四方の JPEG に縮めてから送る。それより大きいものは受け取らない
+MAX_PHOTO_BYTES = 400 * 1024
+PHOTO_TYPES = {'image/jpeg', 'image/png', 'image/webp'}
 _table_ready = False
 
 
@@ -49,9 +54,22 @@ async def _ensure_table():
         INDEX idx_team_draft_created (created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
+    # 顔写真は状態（毎秒読み直す）に入れると重くなるので、別の表に置く。
+    # aiomysql がバイト列をそのまま渡せない（escape で落ちる）ので、Base64 の文字列で持つ
+    photo_sql = f"""
+    CREATE TABLE IF NOT EXISTS {PHOTO_TABLE} (
+        draft_id VARCHAR(16) NOT NULL,
+        pid VARCHAR(16) NOT NULL,
+        mime VARCHAR(32) NOT NULL,
+        data_b64 MEDIUMTEXT NOT NULL,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (draft_id, pid)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """
     async with db.pool.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute(create_sql)
+            await cur.execute(photo_sql)
     _table_ready = True
 
 
@@ -203,6 +221,7 @@ async def delete_draft(
     async with db.pool.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute(f"DELETE FROM {TABLE} WHERE id = %s", (draft_id,))
+            await cur.execute(f"DELETE FROM {PHOTO_TABLE} WHERE draft_id = %s", (draft_id,))
     return {'deleted': draft_id}
 
 
@@ -242,6 +261,12 @@ async def post_action(
     new_seat_token = secrets.token_urlsafe(24) if body.action == 'join' else None
     if new_seat_token:
         payload['token'] = new_seat_token
+    return await _apply_and_save(draft_id, body.action, payload, x_host_token, x_seat_token, new_seat_token)
+
+
+async def _apply_and_save(draft_id: str, action: str, payload: dict, x_host_token: Optional[str],
+                          x_seat_token: Optional[str], new_seat_token: Optional[str] = None) -> dict:
+    """操作を1つ適用して保存し、画面に返す形を返す"""
     # 同時に押されたときは版の一致で弾き、読み直してもう一度だけ試す
     for _ in range(3):
         row = await _load(draft_id)
@@ -250,7 +275,7 @@ async def post_action(
         is_host = bool(x_host_token) and hmac.compare_digest(x_host_token, row['host_token'])
         seat = _seat_of(row['state'], x_seat_token)
         try:
-            new_state = logic.apply_action(row['state'], body.action, is_host=is_host, seat=seat, payload=payload)
+            new_state = logic.apply_action(row['state'], action, is_host=is_host, seat=seat, payload=payload)
         except logic.DraftError as e:
             raise HTTPException(status_code=e.status, detail=e.message)
         async with db.pool.acquire() as conn:
@@ -268,3 +293,52 @@ async def post_action(
                 result['seat'] = {'id': pid, 'token': new_seat_token}
             return result
     raise HTTPException(status_code=409, detail='ほかの操作と重なりました。もう一度お試しください')
+
+
+@router.post("/team-draft/{draft_id}/photo")
+async def upload_photo(
+    draft_id: str,
+    player: str = Form(...),
+    image: UploadFile = File(...),
+    host_token: Optional[str] = Form(default=None),
+    seat_token: Optional[str] = Form(default=None),
+):
+    """顔写真を登録する（本人か進行役）。合言葉は JSON でなくフォームで受け取る（監査ログに写真を残さないため）"""
+    await _ensure_table()
+    mime = (image.content_type or '').lower()
+    if mime not in PHOTO_TYPES:
+        raise HTTPException(status_code=400, detail='写真は JPEG / PNG / WebP にしてください')
+    data = await image.read(MAX_PHOTO_BYTES + 1)
+    if not data:
+        raise HTTPException(status_code=400, detail='写真が空です')
+    if len(data) > MAX_PHOTO_BYTES:
+        raise HTTPException(status_code=400, detail='写真が大きすぎます')
+    row = await _load(draft_id)
+    if not row:
+        raise HTTPException(status_code=404, detail='ドラフトが見つかりません')
+    is_host = bool(host_token) and hmac.compare_digest(host_token, row['host_token'])
+    if not is_host and _seat_of(row['state'], seat_token) != player:
+        raise HTTPException(status_code=403, detail='自分の写真だけ登録できます')
+    if not any(p['id'] == player for p in row['state']['participants']):
+        raise HTTPException(status_code=404, detail='その参加者は見つかりません')
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                f"REPLACE INTO {PHOTO_TABLE} (draft_id, pid, mime, data_b64) VALUES (%s, %s, %s, %s)",
+                (draft_id, player, mime, base64.b64encode(data).decode('ascii')),
+            )
+    # 画面が写真を読み直すよう、版の番号（時刻）を状態に入れる
+    return await _apply_and_save(draft_id, 'set_photo', {'player': player, 'photo': logic.now_ms()}, host_token, seat_token)
+
+
+@router.get("/team-draft/{draft_id}/photo/{pid}")
+async def get_photo(draft_id: str, pid: str):
+    """顔写真。URL に版の番号（?v=）を付けて読むので、長めにキャッシュしてよい"""
+    await _ensure_table()
+    async with db.pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(f"SELECT mime, data_b64 FROM {PHOTO_TABLE} WHERE draft_id = %s AND pid = %s", (draft_id, pid))
+            row = await cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail='写真がありません')
+    return Response(content=base64.b64decode(row[1]), media_type=row[0], headers={'Cache-Control': 'public, max-age=86400'})
