@@ -115,34 +115,10 @@ def _seat_of(state: dict, seat_token: Optional[str]) -> Optional[str]:
     return None
 
 
-class AdminBody(BaseModel):
-    discord_id: Optional[str] = None
-
-
-async def _is_portal_admin(discord_id: Optional[str]) -> bool:
-    """ポータルの管理者（player_mst.admin_role が 0=管理者 / 1=大会申込管理者）か。
-    ほかの管理者向け操作と同じく、ポータルにログインしている人の Discord ID で判定する"""
-    if not discord_id:
-        return False
-    res = await db.execute_query('player_mst', operation='select', filters={'discord_id': discord_id})
-    rows = res.get('data') or []
-    role = rows[0].get('admin_role') if rows else None
-    return role is not None and role <= 1
-
-
-@router.post("/team-draft/admin-check")
-async def admin_check(body: AdminBody):
-    """ポータルの管理者か（一覧で、ほかの人が作ったドラフトにも削除ボタンを出すかどうか）"""
-    return {'is_admin': await _is_portal_admin(body.discord_id)}
-
-
-@router.post("/team-draft/{draft_id}/admin-host")
-async def admin_host(draft_id: str, body: AdminBody):
-    """ポータルの管理者に、そのドラフトの進行役の合言葉を渡す。
-    作った端末でなくても、管理者なら削除・最初からやり直しなどの進行役の操作ができるようにする"""
+@router.post("/team-draft/{draft_id}/host-token")
+async def host_token(draft_id: str):
+    """進行役の合言葉を渡す。進行役のURL（&admin）を開いた人は、だれでも進行役として操作できる（運営の要望）"""
     await _ensure_table()
-    if not await _is_portal_admin(body.discord_id):
-        raise HTTPException(status_code=403, detail='ポータルの管理者だけが使えます')
     row = await _load(draft_id)
     if not row:
         raise HTTPException(status_code=404, detail='ドラフトが見つかりません')
@@ -151,13 +127,13 @@ async def admin_host(draft_id: str, body: AdminBody):
 
 @router.get("/team-draft/recent")
 async def get_recent():
-    """直近14日に作られたドラフト（URLを無くしたとき用）"""
+    """作られたドラフトの一覧（新しい順・最大200件）。どの行からも削除・最初からができる"""
     await _ensure_table()
     async with db.pool.acquire() as conn:
         async with conn.cursor(aiomysql.DictCursor) as cur:
             await cur.execute(
                 f"SELECT id, title, state, created_at FROM {TABLE} "
-                "WHERE created_at >= NOW() - INTERVAL 14 DAY ORDER BY created_at DESC LIMIT 10"
+                "ORDER BY created_at DESC LIMIT 200"
             )
             rows = await cur.fetchall()
     result = []
@@ -219,18 +195,37 @@ async def delete_draft(
     body: Optional[DeleteBody] = None,
     x_host_token: Optional[str] = Header(default=None),
 ):
-    """ドラフトを消す。進行役の合言葉がある端末からだけ消せる"""
+    """ドラフトを消す。一覧のどの行からでも消せるよう、合言葉は求めない（運営の要望）"""
     await _ensure_table()
-    x_host_token = (body.host_token if body else None) or x_host_token
     row = await _load(draft_id)
     if not row:
         raise HTTPException(status_code=404, detail='ドラフトが見つかりません')
-    if not x_host_token or not hmac.compare_digest(x_host_token, row['host_token']):
-        raise HTTPException(status_code=403, detail='進行役の端末でだけ削除できます')
     async with db.pool.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute(f"DELETE FROM {TABLE} WHERE id = %s", (draft_id,))
     return {'deleted': draft_id}
+
+
+@router.post("/team-draft/{draft_id}/restart")
+async def restart_draft(draft_id: str):
+    """参加者はそのままで、抽選・順番・指名の結果を消して参加受付に戻す。
+    一覧のどの行からでも使えるよう、合言葉は求めない（運営の要望）"""
+    await _ensure_table()
+    for _ in range(3):
+        row = await _load(draft_id)
+        if not row:
+            raise HTTPException(status_code=404, detail='ドラフトが見つかりません')
+        new_state = logic.apply_action(row['state'], 'reset', is_host=True)
+        async with db.pool.acquire() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    f"UPDATE {TABLE} SET state = %s, version = version + 1 WHERE id = %s AND version = %s",
+                    (json.dumps(new_state, ensure_ascii=False), draft_id, row['version']),
+                )
+                updated = cur.rowcount
+        if updated:
+            return {'restarted': draft_id}
+    raise HTTPException(status_code=409, detail='ほかの操作と重なりました。もう一度お試しください')
 
 
 @router.post("/team-draft/{draft_id}/action")

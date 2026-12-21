@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { hostKey, seatKey } from '../../utils/teamDraft'
-import { apiUrl, checkPortalAdmin, claimHostToken } from './useDraft'
+import { apiUrl } from './useDraft'
 import DraftRoom from './DraftRoom'
 import './teamDraft.css'
 
@@ -71,45 +71,44 @@ export default function TeamDraftPage() {
 }
 
 /**
- * 「最近のドラフト」の1行。この端末が進行役のドラフトは進行役の画面で開き、削除もできる。
- * ポータルの管理者は、ほかの人が作ったドラフトも進行役として開き、削除できる。
- * それ以外の人には、ほかの人のドラフトは参加者の画面で開くだけ（削除ボタンは出さない）。
+ * 「最近のドラフト」の1行。どの行にも「最初から」と「削除」を出す（作った端末でなくても使える）。
+ * 「最初から」は参加者はそのままで、抽選・順番・指名の結果を消して参加受付に戻す。
  */
-function RecentRow({ draft, isAdmin, onOpen, onDeleted }: {
+function RecentRow({ draft, onOpen, onDeleted, onRestarted }: {
   draft: RecentDraft
-  isAdmin: boolean
   onOpen: (id: string, admin: boolean) => void
   onDeleted: () => void
+  onRestarted: () => void
 }) {
   const hostToken = localStorage.getItem(hostKey(draft.id))
-  const canHost = !!hostToken || isAdmin
-  const [confirming, setConfirming] = useState(false)
+  const [confirming, setConfirming] = useState<'delete' | 'restart' | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
 
-  const remove = async () => {
-    if (!canHost) return
+  const send = async (kind: 'delete' | 'restart') => {
     setBusy(true)
     setError('')
+    setMessage('')
     try {
-      const token = hostToken ?? await claimHostToken(draft.id)
-      if (!token) {
-        setError('削除できませんでした（管理者の確認に失敗しました）')
-        return
-      }
-      const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(draft.id)}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ host_token: token }),
-      })
-      if (!res.ok && res.status !== 404) {
+      const id = encodeURIComponent(draft.id)
+      const res = kind === 'delete'
+        ? await fetch(`${apiUrl}/api/team-draft/${id}`, { method: 'DELETE' })
+        : await fetch(`${apiUrl}/api/team-draft/${id}/restart`, { method: 'POST' })
+      if (!res.ok && !(kind === 'delete' && res.status === 404)) {
         const data = await res.json().catch(() => ({}))
-        setError(typeof data.detail === 'string' ? data.detail : '削除できませんでした')
+        setError(typeof data.detail === 'string' ? data.detail : kind === 'delete' ? '削除できませんでした' : '最初からにできませんでした')
         return
       }
-      localStorage.removeItem(hostKey(draft.id))
-      localStorage.removeItem(seatKey(draft.id))
-      onDeleted()
+      setConfirming(null)
+      if (kind === 'delete') {
+        localStorage.removeItem(hostKey(draft.id))
+        localStorage.removeItem(seatKey(draft.id))
+        onDeleted()
+      } else {
+        setMessage('参加受付に戻しました（参加者はそのままです）')
+        onRestarted()
+      }
     } catch {
       setError('通信に失敗しました。もう一度お試しください')
     } finally {
@@ -120,26 +119,32 @@ function RecentRow({ draft, isAdmin, onOpen, onDeleted }: {
   return (
     <div className="td-recent-item">
       <div className="td-recent-line">
-        <button className="td-recent-row" onClick={() => onOpen(draft.id, canHost)}>
+        <button className="td-recent-row" onClick={() => onOpen(draft.id, true)}>
           <span>{draft.title}{hostToken && <span className="td-recent-mine">進行役</span>}</span>
           <span className="td-hint">
             {draft.participant_count}人・{PHASE_LABEL[draft.phase] ?? draft.phase}
             {draft.created_at ? `・${draft.created_at.slice(5, 16).replace('T', ' ')}` : ''}
           </span>
         </button>
-        {canHost && !confirming && (
-          <button className="td-mini td-mini-danger td-recent-delete" onClick={() => setConfirming(true)}>削除</button>
-        )}
+        <button className="td-mini td-recent-restart" disabled={busy} onClick={() => setConfirming('restart')}>最初から</button>
+        <button className="td-mini td-mini-danger td-recent-delete" disabled={busy} onClick={() => setConfirming('delete')}>削除</button>
       </div>
       {confirming && (
         <div className="td-confirm" style={{ marginTop: 6 }}>
-          <span>「{draft.title}」を削除しますか？参加者・抽選・指名の結果がすべて消え、元に戻せません。</span>
+          <span>
+            {confirming === 'delete'
+              ? `「${draft.title}」を削除しますか？参加者・抽選・指名の結果がすべて消え、元に戻せません。`
+              : `「${draft.title}」を最初からにしますか？リーダーの抽選・順番・指名の結果が消えて参加受付に戻ります。参加者（前衛・後衛も）はそのまま残ります。`}
+          </span>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => setConfirming(false)}>やめる</button>
-            <button className="td-btn td-btn-danger" disabled={busy} onClick={remove}>はい</button>
+            <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => setConfirming(null)}>やめる</button>
+            <button className="td-btn td-btn-danger" disabled={busy} onClick={() => send(confirming)}>
+              {busy ? '送信中…' : confirming === 'delete' ? '削除する' : '最初からにする'}
+            </button>
           </div>
         </div>
       )}
+      {message && <div className="td-hint" style={{ marginTop: 4 }}>{message}</div>}
       {error && <div className="td-error">{error}</div>}
     </div>
   )
@@ -157,29 +162,22 @@ function hostedDrafts(): { id: string; token: string }[] {
   return result
 }
 
-/**
- * この端末が進行役のドラフトをすべて削除する。
- * ログインの無いページなので、ほかの人が作ったドラフトは消せない（進行役の合言葉が無いため）。
- */
-function DeleteAllHosted({ onDeleted }: { onDeleted: (ids: string[]) => void }) {
+/** 一覧にあるドラフトと、この端末が進行役のドラフト（一覧に出ていない古いもの）をすべて削除する */
+function DeleteAll({ listedIds, onDeleted }: { listedIds: string[]; onDeleted: (ids: string[]) => void }) {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
-  const hosted = hostedDrafts()
-  if (hosted.length === 0 && !message) return null
+  const targets = Array.from(new Set([...listedIds, ...hostedDrafts().map(h => h.id)]))
+  if (targets.length === 0 && !message) return null
 
   const removeAll = async () => {
     setBusy(true)
     setMessage('')
     const deleted: string[] = []
     let failed = 0
-    for (const { id, token } of hosted) {
+    for (const id of targets) {
       try {
-        const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ host_token: token }),
-        })
+        const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(id)}`, { method: 'DELETE' })
         // 404 はもう無いドラフトなので、消せたものとして扱う
         if (res.ok || res.status === 404) {
           localStorage.removeItem(hostKey(id))
@@ -203,9 +201,9 @@ function DeleteAllHosted({ onDeleted }: { onDeleted: (ids: string[]) => void }) 
   return (
     <div className="td-delete-all">
       {message && <div className="td-hint">{message}</div>}
-      {hosted.length > 0 && (confirming ? (
+      {targets.length > 0 && (confirming ? (
         <div className="td-confirm">
-          <span>この端末が進行役のドラフト{hosted.length}件をすべて削除しますか？参加者・抽選・指名の結果がすべて消え、元に戻せません。</span>
+          <span>ドラフト{targets.length}件をすべて削除しますか？参加者・抽選・指名の結果がすべて消え、元に戻せません。</span>
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => setConfirming(false)}>やめる</button>
             <button className="td-btn td-btn-danger" disabled={busy} onClick={removeAll}>{busy ? '削除中…' : 'すべて削除する'}</button>
@@ -213,7 +211,7 @@ function DeleteAllHosted({ onDeleted }: { onDeleted: (ids: string[]) => void }) 
         </div>
       ) : (
         <button className="td-link td-link-danger" onClick={() => setConfirming(true)}>
-          この端末が進行役のドラフトをすべて削除する（{hosted.length}件）
+          ドラフトをすべて削除する（{targets.length}件）
         </button>
       ))}
     </div>
@@ -226,10 +224,8 @@ function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }
   const [teamCount, setTeamCount] = useState(6)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
-  const [isAdmin, setIsAdmin] = useState(false)
 
   useEffect(() => {
-    checkPortalAdmin().then(setIsAdmin)
     fetch(`${apiUrl}/api/team-draft/recent`)
       .then(r => (r.ok ? r.json() : { drafts: [] }))
       .then(data => setRecent(data.drafts ?? []))
@@ -274,14 +270,14 @@ function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }
             <RecentRow
               key={d.id}
               draft={d}
-              isAdmin={isAdmin}
               onOpen={onOpen}
               onDeleted={() => setRecent(prev => prev.filter(x => x.id !== d.id))}
+              onRestarted={() => setRecent(prev => prev.map(x => (x.id === d.id ? { ...x, phase: 'lobby' } : x)))}
             />
           ))}
         </div>
       )}
-      <DeleteAllHosted onDeleted={ids => setRecent(prev => prev.filter(x => !ids.includes(x.id)))} />
+      <DeleteAll listedIds={recent.map(d => d.id)} onDeleted={ids => setRecent(prev => prev.filter(x => !ids.includes(x.id)))} />
 
       <h2 className="td-section-title">新しく作る（進行役）</h2>
       <div className="td-setup">
