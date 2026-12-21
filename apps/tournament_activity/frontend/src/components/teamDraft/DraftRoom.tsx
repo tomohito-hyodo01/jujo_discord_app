@@ -1,16 +1,16 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   type DraftState, type Seat, PICK_REVEAL_MS, ANNOUNCE_STEP_MS, announceStartsAt, draftUrl, hostKey, hostUrl, loadSeat,
   LOTTERY_SPIN_MS, R1_SUMMARY_MS, R1_WINNER_HOLD_MS, ROULETTE_SPIN_MS, lotteryEndsAt, nameMap, r1StepReadyAt, rouletteEndsAt,
   seatKey, simRounds, teamColor, pairingEndsAt,
 } from '../../utils/teamDraft'
-import { type DraftAct, apiUrl, useDraft, useNow } from './useDraft'
+import { type DraftAct, apiUrl, claimHostToken, useDraft, useNow } from './useDraft'
 import { Spinner } from './effects'
 import LeaderLottery from './LeaderLottery'
 import OrderRoulette from './OrderRoulette'
 import DraftBoard from './DraftBoard'
 import TeamAnnounce from './TeamAnnounce'
-import NameInput, { PositionTag } from './NameInput'
+import NameInput, { PositionSwitch, PositionTag } from './NameInput'
 
 /**
  * 1つのドラフトの画面。参加者用URL（?id=）を知っている人は誰でも見られる。
@@ -20,7 +20,17 @@ import NameInput, { PositionTag } from './NameInput'
  */
 export default function DraftRoom({ id, adminView }: { id: string; adminView: boolean }) {
   const { draft, error, serverNow, act } = useDraft(id)
-  const [hostToken] = useState(() => localStorage.getItem(hostKey(id)))
+  const [hostToken, setHostToken] = useState(() => localStorage.getItem(hostKey(id)))
+  const [claiming, setClaiming] = useState(() => adminView && !localStorage.getItem(hostKey(id)))
+
+  // 作った端末でなくても、ポータルの管理者なら進行役として操作できるようにする
+  useEffect(() => {
+    if (!claiming) return
+    claimHostToken(id).then(token => {
+      if (token) setHostToken(token)
+      setClaiming(false)
+    })
+  }, [claiming, id])
   const [seat, setSeat] = useState<Seat | null>(() => loadSeat(id))
 
   // 演出中だけ毎フレーム描き直す
@@ -62,9 +72,9 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
       </header>
 
       {isHost && <HostPanel draft={draft} now={now} hostToken={hostToken!} act={act} />}
-      {adminView && !hostToken && (
+      {adminView && !hostToken && !claiming && (
         <div className="td-error" style={{ marginBottom: 14 }}>
-          この端末は進行役ではありません。別の端末で進行するときは、進行役から「管理用URL」をもらって開いてください。
+          この端末は進行役ではありません。別の端末で進行するときは、進行役から「管理用URL」をもらうか、ポータルに管理者でログインしてから開いてください。
         </div>
       )}
 
@@ -172,7 +182,16 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
         <div className="td-welcome td-joined td-pop-in">
           <div className="td-welcome-title">✅ {myName} さんとして参加しました</div>
           <p className="td-hint">このまま画面を開いて待っていてください。リーダーに選ばれたら、自分の番にこの端末から指名します。</p>
-          <button className="td-btn td-btn-ghost" disabled={leaving} onClick={leave}>参加をやめる</button>
+          <div className="td-hint" style={{ marginTop: 4 }}>あなたのポジション（押すと変えられます）</div>
+          <PositionSwitch
+            position={draft.participants.find(p => p.id === me.id)?.position}
+            disabled={leaving}
+            onChange={async position => {
+              const { error: err } = await act({ action: 'set_position', player: me.id, position }, tokens)
+              setError(err ?? '')
+            }}
+          />
+          <button className="td-btn td-btn-ghost" style={{ marginTop: 10 }} disabled={leaving} onClick={leave}>参加をやめる</button>
           {error && <div className="td-error">{error}</div>}
         </div>
       ) : (
@@ -234,7 +253,13 @@ function HostEntryList({ draft, act, tokens }: {
           const isCandidate = candidates.has(p.id)
           return (
             <div key={p.id} className={`td-setup-row td-pop-in ${isCandidate ? 'td-row-candidate' : ''}`}>
-              <span className="td-entry-name">{p.name}<PositionTag position={p.position} /></span>
+              <span className="td-entry-name">{p.name}</span>
+              <PositionSwitch
+                small
+                position={p.position}
+                disabled={busy === p.id}
+                onChange={position => run(p.id, { action: 'set_position', player: p.id, position })}
+              />
               <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                 <button
                   className={`td-mini td-candidate ${isCandidate ? 'td-candidate-on' : ''}`}
@@ -372,13 +397,13 @@ function HostPanel({ draft, now, hostToken, act }: {
         {draft.phase !== 'lobby' && (
           confirming === 'reset' ? (
             <ConfirmRow
-              text="抽選と指名の結果をすべて消して、参加受付からやり直しますか？（参加者はそのまま残ります）"
+              text="リーダーの抽選・順番・指名の結果をすべて消して、参加受付の画面から始め直しますか？参加者（前衛・後衛も）はそのまま残ります。"
               busy={busy}
               onYes={() => run({ action: 'reset' })}
               onNo={() => setConfirming(null)}
             />
           ) : (
-            <button className="td-btn td-btn-danger" disabled={busy} onClick={() => setConfirming('reset')}>最初からやり直す</button>
+            <button className="td-btn td-btn-danger" disabled={busy} onClick={() => setConfirming('reset')}>🔄 参加者はそのままで最初から始める</button>
           )
         )}
       </div>

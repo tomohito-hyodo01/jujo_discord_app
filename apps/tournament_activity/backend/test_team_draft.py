@@ -103,6 +103,12 @@ raises('参加済みの端末からもう1人は参加できない', lambda: L.a
 raises('前衛か後衛を選ばないと参加できない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': 'ポジションなし', 'token': 'x'}))
 raises('前衛・後衛以外は選べない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': 'ポジション不正', 'token': 'x', 'position': 'mid'}))
 raises('名前が空だと参加できない', lambda: L.apply_action(s, 'join', is_host=False, payload={'name': '  ', 'token': 'x', 'position': 'back'}))
+s = L.apply_action(s, 'set_position', is_host=False, seat='p1', payload={'player': 'p1', 'position': 'back'})
+check('本人は自分の前衛・後衛を変えられる', s['participants'][0]['position'], 'back')
+s = L.apply_action(s, 'set_position', is_host=True, payload={'player': 'p1', 'position': 'front'})
+check('進行役はだれの前衛・後衛でも変えられる', s['participants'][0]['position'], 'front')
+raises('ほかの人の前衛・後衛は変えられない', lambda: L.apply_action(s, 'set_position', is_host=False, seat='p9', payload={'player': 'p1', 'position': 'back'}), status=403)
+raises('前衛・後衛以外にはできない', lambda: L.apply_action(s, 'set_position', is_host=True, payload={'player': 'p1', 'position': 'x'}))
 s = L.apply_action(s, 'leave', is_host=False, seat='p1')
 check('参加をやめると一覧と候補と合言葉から消える', (s['participants'], s['leader_candidates'], s['seats']), ([], [], {}))
 raises('参加していない端末はやめられない', lambda: L.apply_action(s, 'leave', is_host=False), status=403)
@@ -322,6 +328,7 @@ check('終わったあとも最後までめくれる', L.reveal_pending(s), Fals
 
 print('やり直し')
 s = L.apply_action(s, 'reset', is_host=True)
+raises('受付が終わったら前衛・後衛は変えられない', lambda: L.apply_action({**s, 'phase': 'drafting'}, 'set_position', is_host=True, payload={'player': s['participants'][0]['id'], 'position': 'back'}))
 check('受付に戻り結果が消える', (s['phase'], s['leaders'], s['picks'], s['r1_events'], s['lottery_steps'], s['roulette_steps']), ('lobby', [], [], [], [], []))
 check('参加者と合言葉は残る', (len(s['participants']), len(s['seats'])), (4, 4))
 
