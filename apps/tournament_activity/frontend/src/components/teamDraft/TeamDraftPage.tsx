@@ -90,7 +90,9 @@ function RecentRow({ draft, onOpen, onDeleted }: {
     setError('')
     try {
       const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(draft.id)}`, {
-        method: 'DELETE', headers: { 'X-Host-Token': hostToken },
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host_token: hostToken }),
       })
       if (!res.ok && res.status !== 404) {
         const data = await res.json().catch(() => ({}))

@@ -47,6 +47,22 @@ def _extract_actor(body_bytes: bytes, request: Request) -> str | None:
     return str(qid) if qid else None
 
 
+# 監査ログに残さない項目（チーム分けドラフトの合言葉）
+_REDACT_KEYS = {"host_token", "seat_token"}
+
+
+def _redact(body_bytes: bytes) -> bytes:
+    """JSONボディから合言葉を伏せる（ログに残すと、ログを見た人が進行役や参加者になりすませる）"""
+    try:
+        data = json.loads(body_bytes)
+    except Exception:
+        return body_bytes
+    if not isinstance(data, dict) or not (_REDACT_KEYS & data.keys()):
+        return body_bytes
+    data = {k: ("***" if k in _REDACT_KEYS else v) for k, v in data.items()}
+    return json.dumps(data, ensure_ascii=False).encode("utf-8")
+
+
 @app.middleware("http")
 async def audit_middleware(request: Request, call_next):
     path = request.url.path
@@ -74,7 +90,7 @@ async def audit_middleware(request: Request, call_next):
             body_str = None
             if body_bytes:
                 try:
-                    body_str = body_bytes.decode("utf-8", errors="replace")
+                    body_str = _redact(body_bytes).decode("utf-8", errors="replace")
                 except Exception:
                     body_str = None
             full_path = path
