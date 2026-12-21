@@ -137,6 +137,81 @@ function RecentRow({ draft, onOpen, onDeleted }: {
   )
 }
 
+/** この端末が進行役のドラフトのIDと合言葉（一覧に出ていない古いものも含む） */
+function hostedDrafts(): { id: string; token: string }[] {
+  const prefix = hostKey('')
+  const result: { id: string; token: string }[] = []
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)
+    const token = key && key.startsWith(prefix) ? localStorage.getItem(key) : null
+    if (key && token) result.push({ id: key.slice(prefix.length), token })
+  }
+  return result
+}
+
+/**
+ * この端末が進行役のドラフトをすべて削除する。
+ * ログインの無いページなので、ほかの人が作ったドラフトは消せない（進行役の合言葉が無いため）。
+ */
+function DeleteAllHosted({ onDeleted }: { onDeleted: (ids: string[]) => void }) {
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const hosted = hostedDrafts()
+  if (hosted.length === 0 && !message) return null
+
+  const removeAll = async () => {
+    setBusy(true)
+    setMessage('')
+    const deleted: string[] = []
+    let failed = 0
+    for (const { id, token } of hosted) {
+      try {
+        const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host_token: token }),
+        })
+        // 404 はもう無いドラフトなので、消せたものとして扱う
+        if (res.ok || res.status === 404) {
+          localStorage.removeItem(hostKey(id))
+          localStorage.removeItem(seatKey(id))
+          deleted.push(id)
+        } else {
+          failed++
+        }
+      } catch {
+        failed++
+      }
+    }
+    setBusy(false)
+    setConfirming(false)
+    onDeleted(deleted)
+    setMessage(failed > 0
+      ? `${deleted.length}件を削除しました。${failed}件は削除できませんでした。もう一度お試しください`
+      : `${deleted.length}件を削除しました`)
+  }
+
+  return (
+    <div className="td-delete-all">
+      {message && <div className="td-hint">{message}</div>}
+      {hosted.length > 0 && (confirming ? (
+        <div className="td-confirm">
+          <span>この端末が進行役のドラフト{hosted.length}件をすべて削除しますか？参加者・抽選・指名の結果がすべて消え、元に戻せません。</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => setConfirming(false)}>やめる</button>
+            <button className="td-btn td-btn-danger" disabled={busy} onClick={removeAll}>{busy ? '削除中…' : 'すべて削除する'}</button>
+          </div>
+        </div>
+      ) : (
+        <button className="td-link td-link-danger" onClick={() => setConfirming(true)}>
+          この端末が進行役のドラフトをすべて削除する（{hosted.length}件）
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }) {
   const [recent, setRecent] = useState<RecentDraft[]>([])
   const [title, setTitle] = useState('団体戦チーム分け')
@@ -195,6 +270,7 @@ function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }
           ))}
         </div>
       )}
+      <DeleteAllHosted onDeleted={ids => setRecent(prev => prev.filter(x => !ids.includes(x.id)))} />
 
       <h2 className="td-section-title">新しく作る（進行役）</h2>
       <div className="td-setup">
