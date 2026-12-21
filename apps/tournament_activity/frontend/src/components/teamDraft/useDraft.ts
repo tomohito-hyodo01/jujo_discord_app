@@ -78,8 +78,12 @@ export function useDraft(id: string) {
     tokens: { host?: string | null; seat?: string | null } = {},
   ): Promise<{ error: string | null; data?: Record<string, unknown> }> => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (tokens.host) headers['X-Host-Token'] = tokens.host
-    if (tokens.seat) headers['X-Seat-Token'] = tokens.seat
+    // 合言葉は本文で送る（本番サーバーの手前の層が独自ヘッダーを通さないため）
+    body = {
+      ...body,
+      ...(tokens.host ? { host_token: tokens.host } : {}),
+      ...(tokens.seat ? { seat_token: tokens.seat } : {}),
+    }
     try {
       const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(id)}/action`, {
         method: 'POST', headers, body: JSON.stringify(body),

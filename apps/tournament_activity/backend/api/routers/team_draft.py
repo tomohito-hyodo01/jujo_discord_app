@@ -8,9 +8,10 @@
 進め方のロジックは api/team_draft_logic.py にある。
 
 進行役（作った人）だけが進められるよう、作成時に返す合言葉（host_token）を
-X-Host-Token ヘッダーで受け取る。参加者には参加したときに合言葉（seat token）を返し、
-指名のときに X-Seat-Token で本人の端末か確かめる。
-どちらもボディに入れると監査ログに残るため、ヘッダーにしている。
+本文の host_token で受け取る。参加者には参加したときに合言葉（seat token）を返し、
+指名のときに本文の seat_token で本人の端末か確かめる。
+本番サーバーの手前の層が独自ヘッダー（X-Host-Token など）をブラウザに許可しないため、本文で送る。
+監査ログでは main.py の _redact で伏せる。前の版の画面のために、ヘッダーでも受け付ける。
 """
 
 import hmac
@@ -92,6 +93,12 @@ class ActionBody(BaseModel):
     pick_index: Optional[int] = None
     leader: Optional[str] = None     # bid（進行役が代わりに指名するとき）
     attempt: Optional[int] = None    # bid（何回目の一斉公開に向けた指名か）
+    host_token: Optional[str] = None
+    seat_token: Optional[str] = None
+
+
+class DeleteBody(BaseModel):
+    host_token: Optional[str] = None
     title: Optional[str] = None      # configure
     team_count: Optional[int] = None
 
@@ -171,9 +178,14 @@ async def get_draft(draft_id: str, v: Optional[int] = None):
 
 
 @router.delete("/team-draft/{draft_id}")
-async def delete_draft(draft_id: str, x_host_token: Optional[str] = Header(default=None)):
+async def delete_draft(
+    draft_id: str,
+    body: Optional[DeleteBody] = None,
+    x_host_token: Optional[str] = Header(default=None),
+):
     """ドラフトを消す。進行役の合言葉がある端末からだけ消せる"""
     await _ensure_table()
+    x_host_token = (body.host_token if body else None) or x_host_token
     row = await _load(draft_id)
     if not row:
         raise HTTPException(status_code=404, detail='ドラフトが見つかりません')
@@ -194,6 +206,8 @@ async def post_action(
 ):
     await _ensure_table()
     payload = body.model_dump(exclude_none=True) if hasattr(body, 'model_dump') else body.dict(exclude_none=True)
+    x_host_token = payload.pop('host_token', None) or x_host_token
+    x_seat_token = payload.pop('seat_token', None) or x_seat_token
     new_seat_token = secrets.token_urlsafe(24) if body.action == 'join' else None
     if new_seat_token:
         payload['token'] = new_seat_token
