@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  type DraftPick, type DraftState, PICK_REVEAL_MS, availableIds, currentLeader, nameMap, teamColor, totalPicks, totalRounds,
+  type DraftPick, type DraftState, type R1Event, PICK_REVEAL_MS, R1_CARD_STEP_MS, R1_CONTEST_MS, R1_INTRO_MS,
+  availableIds, clamp01, currentLeader, easeOutCubic, nameMap, pendingBidders, r1CardsDoneAt, r1EventEndsAt,
+  round1Done, slotCounts, teamColor, totalPicks, totalRounds,
 } from '../../utils/teamDraft'
-import { Confetti, Spinner } from './effects'
+import { Confetti, Countdown, Spinner } from './effects'
 
 interface Props {
   draft: DraftState
@@ -10,46 +12,90 @@ interface Props {
   me: string | null
   isHost: boolean
   onPick: (playerId: string, pickIndex: number) => Promise<string | null>
+  /** 1巡目の同時指名。leader は進行役が代わりに指名するときだけ渡す */
+  onBid: (playerId: string, leader: string | null, attempt: number) => Promise<string | null>
 }
 
 /**
- * ドラフト本番。番のリーダーの画面には選手の一覧が出て、ほかの人には「選択中」のぐるぐるが出る。
- * 指名が入ると全員の画面で発表の演出が流れ、終わるまで次の指名はできない。
+ * ドラフト本番。プロ野球のドラフトと同じやり方で進める。
+ * 1巡目: 全リーダーが同時に指名し、そろったら全員の画面で一斉に公開する。被ったらくじで交渉権を決め、
+ *        外れたリーダーは再指名する。
+ * 2巡目以降: 番のリーダーの端末にだけ「ドラフト指名へ進む」が出て、ほかの人には「選択中」のぐるぐるが出る。
+ *        巡ごとに順番の向きが逆になる。指名が入ると全員の画面で発表の演出が流れる。
  */
-export default function DraftBoard({ draft, now, me, isHost, onPick }: Props) {
+export default function DraftBoard({ draft, now, me, isHost, onPick, onBid }: Props) {
   const names = useMemo(() => nameMap(draft), [draft])
-  // 指名画面を開いているか。'mine' は自分の番、'proxy' は進行役の代理指名
-  const [pickMode, setPickMode] = useState<'mine' | 'proxy' | null>(null)
+  // 開いている指名画面。'mine' は自分の指名、'proxy' は進行役の代理指名
+  const [pickMode, setPickMode] = useState<{ kind: 'mine' | 'proxy'; leader: string } | null>(null)
+  // 1巡目に自分が出した指名（中身はサーバーから返ってこないので手元で覚えておく）
+  const [myBid, setMyBid] = useState<{ attempt: number; player: string } | null>(null)
 
+  const T = draft.team_count
+  const events = draft.r1_events ?? []
+  const attempt = events.length
+  const lastEvent = events[events.length - 1]
+  const r1Revealing = !!lastEvent && now < r1EventEndsAt(lastEvent)
+  const inRound1 = !round1Done(draft)
   const latest = draft.picks[draft.picks.length - 1]
-  const revealing = !!latest && now - latest.at < PICK_REVEAL_MS
-  const leader = currentLeader(draft)
-  const myTurn = !!leader && me === leader
-  const ready = draft.phase === 'drafting' && !!leader && !revealing
-  const pickNo = draft.picks.length
-  const round = Math.floor(pickNo / draft.team_count) + 1
-  const available = availableIds(draft)
-  // 発表中は最新の指名を盤に出さない（発表の前に名前が見えないように）
-  const visiblePicks = revealing ? draft.picks.slice(0, -1) : draft.picks
-  const isLeader = !!me && draft.order.includes(me)
+  const seqRevealing = !!latest && latest.round >= 2 && now - latest.at < PICK_REVEAL_MS
+  const revealing = r1Revealing || seqRevealing
+  const ready = draft.phase === 'drafting' && !revealing
 
-  // 指名が入ったら（自分の指名でも、ほかの端末や取り消しでも）指名画面を閉じる
-  useEffect(() => { setPickMode(null) }, [pickNo])
+  const leader = currentLeader(draft)
+  const pickNo = draft.picks.length
+  const round = inRound1 ? 1 : 2 + Math.floor((pickNo - T) / T)
+  const available = availableIds(draft)
+  const pending = inRound1 ? pendingBidders(draft) : []
+  const bidLeaders = new Set(draft.bid_leaders ?? [])
+  const myTurn = !!me && (inRound1 ? pending.includes(me) : leader === me)
+  const isLeader = !!me && draft.order.includes(me)
+  // 発表中は、その発表で決まった指名を盤に出さない（発表の前に名前が見えないように）
+  const visiblePicks = draft.picks.filter(p =>
+    !(r1Revealing && p.round === 1 && p.at === lastEvent.at) && !(seqRevealing && p === latest))
+
+  // 指名が入ったり一斉公開が始まったら（ほかの端末や取り消しでも）指名画面を閉じる
+  useEffect(() => { setPickMode(null) }, [pickNo, attempt])
+
+  const submit = async (player: string) => {
+    if (!pickMode) return '指名画面を開き直してください'
+    const proxyLeader = pickMode.kind === 'proxy' ? pickMode.leader : null
+    const err = inRound1 ? await onBid(player, proxyLeader, attempt) : await onPick(player, pickNo)
+    if (!err) {
+      if (inRound1 && !proxyLeader) setMyBid({ attempt, player })
+      setPickMode(null)
+    }
+    return err
+  }
+
+  const goButton = (label: string) => (
+    <button
+      className="td-btn td-btn-primary td-btn-big td-go-pick"
+      disabled={!ready}
+      onClick={() => setPickMode({ kind: 'mine', leader: me! })}
+    >
+      {ready ? label : '発表が終わるまでお待ちください…'}
+    </button>
+  )
+
+  // 代わりに指名できるリーダー（進行役のみ。自分の分は自分のボタンから）
+  const proxyTargets = !isHost || !ready ? [] : inRound1 ? pending.filter(l => l !== me) : leader && leader !== me ? [leader] : []
 
   return (
     <div className="td-draft">
-      {latest && revealing && <PickReveal draft={draft} pick={latest} now={now} names={names} index={draft.picks.length} />}
+      {lastEvent && r1Revealing && <Round1Reveal draft={draft} ev={lastEvent} now={now} names={names} />}
+      {latest && seqRevealing && <PickReveal draft={draft} pick={latest} now={now} names={names} index={draft.picks.length} />}
 
       {pickMode && ready && (
         <PickScreen
           draft={draft}
           names={names}
-          leader={leader!}
-          round={round}
-          proxy={pickMode === 'proxy'}
+          leader={pickMode.leader}
+          roundLabel={inRound1 ? (attempt > 0 ? '第1巡 の再指名（外れ1位）' : '第1巡 の指名（全員同時）') : `第${round}巡 の指名`}
+          proxy={pickMode.kind === 'proxy'}
           available={available}
+          note={inRound1 ? 'ほかのリーダーと被ったら、くじ引きで交渉権を決めます' : undefined}
           onClose={() => setPickMode(null)}
-          onPick={player => onPick(player, pickNo)}
+          onPick={submit}
         />
       )}
 
@@ -62,19 +108,49 @@ export default function DraftBoard({ draft, now, me, isHost, onPick }: Props) {
       <div className="td-turn-banner" style={leader ? { ['--team' as string]: teamColor(draft, leader) } : undefined}>
         {draft.phase === 'done' ? (
           <div className="td-turn-main">全員の指名が終わりました</div>
+        ) : inRound1 ? (
+          <>
+            <div className="td-turn-round">
+              第1巡 / 全{totalRounds(draft)}巡　{attempt > 0 ? `外れ1位の再指名（${attempt + 1}回目）` : '全リーダーが同時に指名'}
+            </div>
+            {myTurn ? (
+              bidLeaders.has(me!) ? (
+                <>
+                  <div className="td-turn-main">
+                    指名を送りました{myBid && myBid.attempt === attempt ? `（${names.get(myBid.player)}）` : ''}
+                  </div>
+                  <p className="td-hint">全員の指名がそろうと、一斉に公開します。公開までは指名を変えられます。</p>
+                  <button className="td-btn td-btn-ghost" disabled={!ready} onClick={() => setPickMode({ kind: 'mine', leader: me! })}>
+                    指名を変える
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="td-turn-main td-glow-text">あなたも指名してください！</div>
+                  {goButton('ドラフト指名へ進む ▶')}
+                </>
+              )
+            ) : (
+              <div className="td-turn-main">{revealing ? '一斉公開中！' : '全員の指名がそろうと、一斉に公開します'}</div>
+            )}
+            <div className="td-bid-status">
+              {pending.map(l => (
+                <span key={l} className={`td-bid-chip ${bidLeaders.has(l) ? 'td-bid-done' : ''}`} style={{ ['--team' as string]: teamColor(draft, l) }}>
+                  {bidLeaders.has(l) ? '✓' : <Spinner size={12} color={teamColor(draft, l)} />}
+                  {names.get(l)}
+                </span>
+              ))}
+            </div>
+          </>
         ) : leader ? (
           <>
-            <div className="td-turn-round">第{round}巡 / 全{totalRounds(draft)}巡　（{pickNo + 1} / {totalPicks(draft)}人目）</div>
+            <div className="td-turn-round">
+              第{round}巡 / 全{totalRounds(draft)}巡（{round % 2 === 0 ? '指名順の1番から' : '指名順の最後から'}）　{pickNo + 1} / {totalPicks(draft)}人目
+            </div>
             {myTurn ? (
               <>
                 <div className="td-turn-main td-glow-text">あなたの番です！</div>
-                <button
-                  className="td-btn td-btn-primary td-btn-big td-go-pick"
-                  disabled={!ready}
-                  onClick={() => setPickMode('mine')}
-                >
-                  {ready ? 'ドラフト指名へ進む ▶' : '発表が終わるまでお待ちください…'}
-                </button>
+                {goButton('ドラフト指名へ進む ▶')}
               </>
             ) : (
               <div className="td-turn-waiting">
@@ -86,10 +162,16 @@ export default function DraftBoard({ draft, now, me, isHost, onPick }: Props) {
         ) : null}
       </div>
 
-      {isHost && !myTurn && ready && (
+      {proxyTargets.length > 0 && (
         <div className="td-proxy">
-          <span className="td-hint">{names.get(leader!)} さんが端末を持っていないときは、進行役が代わりに指名できます。</span>
-          <button className="td-btn td-btn-ghost" onClick={() => setPickMode('proxy')}>代わりに指名する</button>
+          <span className="td-hint">端末を持っていないリーダーの分は、進行役が代わりに指名できます。</span>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {proxyTargets.map(l => (
+              <button key={l} className="td-btn td-btn-ghost" onClick={() => setPickMode({ kind: 'proxy', leader: l })}>
+                {names.get(l)} さんの代わりに指名{inRound1 && bidLeaders.has(l) ? '（済）' : ''}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -97,10 +179,11 @@ export default function DraftBoard({ draft, now, me, isHost, onPick }: Props) {
 
       {draft.phase === 'drafting' && (
         <div className="td-pool">
-          <div className="td-pool-head">まだ指名されていない選手（{available.length + (revealing ? 1 : 0)}人）</div>
+          <div className="td-pool-head">まだ指名されていない選手（{draft.participants.length - T - visiblePicks.length}人）</div>
           <div className="td-pool-list">
-            {available.map(id => <span key={id} className="td-chip">{names.get(id)}</span>)}
-            {revealing && latest && <span className="td-chip">{names.get(latest.player)}</span>}
+            {draft.participants
+              .filter(p => !draft.leaders.includes(p.id) && !visiblePicks.some(v => v.player === p.id))
+              .map(p => <span key={p.id} className="td-chip">{p.name}</span>)}
           </div>
         </div>
       )}
@@ -108,13 +191,140 @@ export default function DraftBoard({ draft, now, me, isHost, onPick }: Props) {
   )
 }
 
+/** 1巡目の一斉公開（全員の画面に同時に出る）。前置き → 1チームずつめくる → 重複ごとのくじ → まとめ */
+function Round1Reveal({ draft, ev, now, names }: {
+  draft: DraftState; ev: R1Event; now: number; names: Map<string, string>
+}) {
+  const e = now - ev.at
+  if (e < 0) {
+    return (
+      <div className="td-reveal-overlay" style={{ ['--team' as string]: '#facc15' }}>
+        <div className="td-reveal-inner">
+          <div className="td-reveal-header td-slide-down">全員の指名がそろいました！</div>
+          <div className="td-reveal-kicker">まもなく一斉公開</div>
+        </div>
+        <Countdown msLeft={-e} />
+      </div>
+    )
+  }
+  const cardsDone = r1CardsDoneAt(ev) - ev.at
+  const end = r1EventEndsAt(ev) - ev.at
+  const dupPlayers = new Set(ev.contests.map(c => c.player))
+  const contestIdx = e < cardsDone ? -1 : Math.floor((e - cardsDone) / R1_CONTEST_MS)
+  const inContest = contestIdx >= 0 && contestIdx < ev.contests.length
+  const summary = contestIdx >= ev.contests.length
+  // くじが済んだ重複で外れたリーダー
+  const lostLeaders = new Set(
+    ev.contests.filter((_, i) => summary || i < contestIdx).flatMap(c => c.leaders.filter(l => l !== c.winner)),
+  )
+  const losers = ev.contests.flatMap(c => c.leaders.filter(l => l !== c.winner))
+  const fade = e > end - 450 ? Math.max(0, (end - e) / 450) : 1
+
+  return (
+    <div className="td-reveal-overlay td-r1-overlay" style={{ opacity: fade, ['--team' as string]: '#facc15' }}>
+      <div className="td-reveal-inner td-r1-inner">
+        <div className="td-reveal-header td-slide-down">第1巡　選択希望選手</div>
+        <div className="td-reveal-kicker" style={{ marginTop: 6 }}>
+          {ev.attempt > 1 ? `${ev.attempt}回目の指名（外れ1位）` : '一斉公開'}
+        </div>
+        <div className="td-r1-grid">
+          {ev.bids.map((b, i) => {
+            const shown = e >= R1_INTRO_MS + i * R1_CARD_STEP_MS
+            const color = teamColor(draft, b.leader)
+            const dup = dupPlayers.has(b.player) && e >= cardsDone - 600
+            const lost = lostLeaders.has(b.leader)
+            return (
+              <div key={b.leader} className={`td-r1-card ${lost ? 'td-r1-lost' : ''}`} style={{ ['--team' as string]: color }}>
+                <div className="td-r1-team">{names.get(b.leader)} チーム</div>
+                {shown ? (
+                  <div className="td-r1-player td-flip-in">{names.get(b.player)}</div>
+                ) : (
+                  <div className="td-r1-player td-r1-hidden">？</div>
+                )}
+                {dup && !lost && <span className="td-r1-dup">重複</span>}
+                {lost && <span className="td-r1-dup td-r1-miss">外れ</span>}
+              </div>
+            )
+          })}
+        </div>
+
+        {inContest && (
+          <ContestLottery
+            key={contestIdx}
+            draft={draft}
+            contest={ev.contests[contestIdx]}
+            elapsed={e - cardsDone - contestIdx * R1_CONTEST_MS}
+            names={names}
+          />
+        )}
+
+        {summary && (
+          <div className="td-r1-summary td-pop-in">
+            {losers.length > 0 ? (
+              <>
+                <div className="td-finish-main">外れたリーダーは再指名します</div>
+                <div className="td-finish-sub">{losers.map(l => names.get(l)).join('、')}</div>
+              </>
+            ) : (
+              <>
+                <Confetti burstKey={`r1-done-${ev.attempt}`} colors={['#fde047', '#ffffff', '#f59e0b']} origin={0.5} />
+                <div className="td-finish-main">全チームの1巡目が決まりました！</div>
+                <div className="td-finish-sub">2巡目からは指名順の1番から1人ずつ指名します</div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** 重複した選手の抽選。競合したチームの間を光が回り、交渉権を得たチームで止まる */
+function ContestLottery({ draft, contest, elapsed, names }: {
+  draft: DraftState; contest: R1Event['contests'][number]; elapsed: number; names: Map<string, string>
+}) {
+  const n = contest.leaders.length
+  const winIdx = contest.leaders.indexOf(contest.winner)
+  const SPIN_FROM = 1200
+  const SPIN_MS = 3200
+  const steps = 4 * n + winIdx
+  const p = easeOutCubic(clamp01((elapsed - SPIN_FROM) / SPIN_MS))
+  const settled = elapsed >= SPIN_FROM + SPIN_MS
+  const lit = elapsed < SPIN_FROM ? -1 : Math.min(steps, Math.floor(p * steps)) % n
+  const color = teamColor(draft, contest.winner)
+  return (
+    <div className="td-r1-contest td-pop-in">
+      {settled && <Confetti burstKey={`contest-${contest.player}-${contest.winner}`} colors={[color, '#ffffff', '#fde047']} origin={0.5} />}
+      <div className="td-r1-contest-title">重複！ <b>{names.get(contest.player)}</b> に {n}チームが競合</div>
+      <div className="td-reveal-kicker" style={{ marginTop: 4 }}>{settled ? '交渉権確定' : '抽選中…'}</div>
+      <div className="td-r1-lots">
+        {contest.leaders.map((l, i) => (
+          <div
+            key={l}
+            className={`td-r1-lot ${lit === i ? 'td-r1-lot-on' : ''} ${settled && i === winIdx ? 'td-r1-lot-win' : ''} ${settled && i !== winIdx ? 'td-r1-lot-lose' : ''}`}
+            style={{ ['--team' as string]: teamColor(draft, l) }}
+          >
+            {names.get(l)}
+          </div>
+        ))}
+      </div>
+      {settled && (
+        <div className="td-r1-winner td-slam" style={{ ['--team' as string]: color }}>
+          {names.get(contest.winner)} チームが交渉権獲得！
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** 指名画面（全画面）。番のリーダーの端末、または進行役の代理指名で開く */
-function PickScreen({ draft, names, leader, round, proxy, available, onClose, onPick }: {
+function PickScreen({ draft, names, leader, roundLabel, proxy, available, note, onClose, onPick }: {
   draft: DraftState
   names: Map<string, string>
   leader: string
-  round: number
+  roundLabel: string
   proxy: boolean
+  note?: string
   available: string[]
   onClose: () => void
   onPick: (player: string) => Promise<string | null>
@@ -140,7 +350,7 @@ function PickScreen({ draft, names, leader, round, proxy, available, onClose, on
         <div className="td-pick-screen-head">
           <button className="td-btn td-btn-ghost" onClick={onClose} disabled={sending}>◀ 戻る</button>
           <div>
-            <div className="td-pick-screen-round">第{round}巡 の指名</div>
+            <div className="td-pick-screen-round">{roundLabel}</div>
             <div className="td-pick-screen-team">
               {proxy ? `${names.get(leader)} さんの代わりに指名` : `${names.get(leader)} チーム`}
             </div>
@@ -149,6 +359,7 @@ function PickScreen({ draft, names, leader, round, proxy, available, onClose, on
         <div className="td-pick-screen-members">
           いまのメンバー: 👑 {names.get(leader)}{members.length > 0 && `、${members.join('、')}`}
         </div>
+        {note && <div className="td-hint">{note}</div>}
         <div className="td-pick-head">指名する選手をタップしてください（{available.length}人）</div>
         <div className="td-pick-grid">
           {available.map(id => (
@@ -186,7 +397,7 @@ function PickReveal({ draft, pick, now, names, index }: {
   const color = teamColor(draft, pick.leader)
   const named = e >= 1500
   const fade = e > PICK_REVEAL_MS - 450 ? Math.max(0, (PICK_REVEAL_MS - e) / 450) : 1
-  const inRound = (index - 1) % draft.team_count + 1
+  const inRound = (index - 1 - draft.team_count) % draft.team_count + 1
   return (
     <div className="td-reveal-overlay" style={{ opacity: fade, ['--team' as string]: color }}>
       {named && <Confetti burstKey={`pick-${index}`} colors={[color, '#ffffff', '#fde047']} origin={0.6} />}
@@ -216,14 +427,13 @@ function PickReveal({ draft, pick, now, names, index }: {
 export function TeamBoard({ draft, picks, names, activeLeader }: {
   draft: DraftState; picks: DraftPick[]; names: Map<string, string>; activeLeader: string | null
 }) {
-  const T = draft.team_count
-  const total = totalPicks(draft)
+  const slotsOf = slotCounts(draft)
   return (
     <div className="td-team-grid">
       {draft.order.map((lid, j) => {
         const color = teamColor(draft, lid)
         const members = picks.filter(p => p.leader === lid)
-        const slots = Math.floor((total - 1 - j) / T) + 1
+        const slots = slotsOf.get(lid) ?? 0
         return (
           <div
             key={lid}

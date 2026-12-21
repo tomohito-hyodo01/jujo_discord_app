@@ -425,6 +425,50 @@
   background: rgba(15, 23, 42, 0.8); border-left: 4px solid var(--team);
 }
 
+/* 1巡目の同時指名: だれが指名を済ませたか */
+.td-bid-status { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 12px; }
+.td-bid-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px;
+  color: #94a3b8; border: 1px dashed #475569;
+}
+.td-bid-done { color: #fff; border: 1px solid var(--team); background: color-mix(in srgb, var(--team) 25%, transparent); font-weight: 700; }
+
+/* 1巡目の一斉公開 */
+.td-r1-overlay { align-items: flex-start; overflow-y: auto; padding: 28px 0; }
+.td-r1-inner { width: min(760px, 94vw); }
+.td-r1-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 18px; }
+.td-r1-card {
+  position: relative; padding: 10px 8px 14px; border-radius: 12px; perspective: 600px;
+  background: color-mix(in srgb, var(--team) 18%, #0b1220); border: 2px solid var(--team);
+  transition: opacity 0.4s, filter 0.4s;
+}
+.td-r1-team { font-size: 12px; font-weight: 800; color: #e2e8f0; }
+.td-r1-player { margin-top: 8px; font-size: 22px; font-weight: 900; color: #fff; text-shadow: 0 0 12px var(--team); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.td-r1-hidden { color: #475569; text-shadow: none; }
+.td-r1-dup {
+  position: absolute; top: -9px; right: -6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 900;
+  background: #ef4444; color: #fff; animation: td-pop 0.3s ease-out both;
+}
+.td-r1-miss { background: #475569; }
+.td-r1-lost { opacity: 0.45; filter: grayscale(0.8); }
+.td-r1-lost .td-r1-player { text-decoration: line-through; }
+.td-r1-contest {
+  position: relative; margin-top: 18px; padding: 16px 12px; border-radius: 16px;
+  background: rgba(15, 23, 42, 0.92); border: 2px solid #ef4444; box-shadow: 0 0 30px rgba(239, 68, 68, 0.35);
+}
+.td-r1-contest-title { font-size: 18px; font-weight: 900; color: #fecaca; }
+.td-r1-contest-title b { color: #fff; font-size: 24px; }
+.td-r1-lots { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 12px; }
+.td-r1-lot {
+  min-width: 110px; padding: 14px 10px; border-radius: 12px; font-weight: 900; color: #cbd5e1;
+  background: #0b1220; border: 2px solid #334155; transition: all 0.08s;
+}
+.td-r1-lot-on { color: #fff; border-color: var(--team); background: color-mix(in srgb, var(--team) 45%, #0b1220); transform: scale(1.08); box-shadow: 0 0 20px var(--team); }
+.td-r1-lot-win { animation: td-pulse-b 0.6s ease-in-out infinite alternate; }
+.td-r1-lot-lose { opacity: 0.35; }
+.td-r1-winner { margin-top: 14px; font-size: clamp(20px, 6vw, 30px); font-weight: 900; color: #fff; text-shadow: 0 0 16px var(--team), 0 0 34px var(--team); }
+.td-r1-summary { margin-top: 18px; }
+
 /* 指名の発表 */
 .td-reveal-overlay {
   position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;

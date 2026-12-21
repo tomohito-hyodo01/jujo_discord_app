@@ -55,8 +55,11 @@ async def _ensure_table():
 
 
 def _public(draft_id: str, state: dict, version: int) -> dict:
-    """画面に返す形。合言葉（seats）は含めない"""
-    body = {k: v for k, v in state.items() if k not in ('seats', 'next_pid')}
+    """画面に返す形。合言葉（seats）と、公開前の1巡目の指名（bids）は含めない"""
+    body = {k: v for k, v in state.items() if k not in ('seats', 'next_pid', 'bids')}
+    # だれが指名を済ませたかだけ返す（中身は全員そろって一斉に公開するまで秘密）
+    body['bid_leaders'] = list((state.get('bids') or {}).keys())
+    body.setdefault('r1_events', [])
     body['id'] = draft_id
     body['version'] = version
     body['server_time'] = logic.now_ms()
@@ -87,6 +90,8 @@ class ActionBody(BaseModel):
     player: Optional[str] = None     # pick / remove / set_candidate
     on: Optional[bool] = None        # set_candidate
     pick_index: Optional[int] = None
+    leader: Optional[str] = None     # bid（進行役が代わりに指名するとき）
+    attempt: Optional[int] = None    # bid（何回目の一斉公開に向けた指名か）
     title: Optional[str] = None      # configure
     team_count: Optional[int] = None
 
