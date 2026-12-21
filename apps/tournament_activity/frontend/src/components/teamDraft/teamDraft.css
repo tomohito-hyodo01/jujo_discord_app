@@ -434,7 +434,18 @@
   background: rgba(15, 23, 42, 0.8); border-left: 4px solid var(--team);
 }
 
-/* 1巡目の同時指名: だれが指名を済ませたか */
+/* 1人ずつ指名する巡の順番（外れが多い順） */
+.td-prio { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 10px; font-size: 12px; color: #94a3b8; }
+.td-prio-item { display: inline-flex; align-items: center; gap: 4px; }
+.td-prio-item small { color: #fca5a5; }
+.td-prio-now { color: #fff; font-weight: 800; text-shadow: 0 0 8px var(--team); }
+.td-prio-arrow { color: #475569; }
+.td-team-loss {
+  margin-left: auto; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 800;
+  color: #fecaca; background: #3b1219; border: 1px solid #7f1d1d;
+}
+
+/* 同時指名: だれが指名を済ませたか */
 .td-bid-status { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 12px; }
 .td-bid-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px;

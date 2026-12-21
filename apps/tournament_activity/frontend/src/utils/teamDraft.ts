@@ -22,9 +22,11 @@ export interface DraftPick {
   at: number
 }
 
-/** 1巡目の一斉公開1回分。被った選手（contests）はくじで交渉権が決まった */
+/** 同時指名（1〜3巡目）の一斉公開1回分。被った選手（contests）はくじで交渉権が決まった */
 export interface R1Event {
   attempt: number
+  /** 何巡目の同時指名か（古いドラフトには無いので、そのときは1巡目） */
+  round?: number
   at: number
   bids: { leader: string; player: string }[]
   contests: { player: string; leaders: string[]; winner: string }[]
@@ -115,8 +117,8 @@ export function rouletteEndsAt(s: DraftState): number {
 export function announceStartsAt(s: DraftState): number {
   const last = s.picks[s.picks.length - 1]
   const ev = s.r1_events?.[s.r1_events.length - 1]
-  // 1巡目の公開で終わったとき（参加者が少ないとき）は、その演出が終わってから
-  if (last && last.round === 1 && ev) return r1EventEndsAt(ev)
+  // 同時指名の公開で終わったとき（参加者が少ないとき）は、その演出が終わってから
+  if (last && last.round <= simRounds(s) && ev) return r1EventEndsAt(ev)
   return (s.done_at ?? 0) + PICK_REVEAL_MS
 }
 
@@ -128,35 +130,69 @@ export function totalRounds(s: DraftState): number {
   return Math.ceil(totalPicks(s) / s.team_count)
 }
 
-export function round1Done(s: DraftState): boolean {
-  return s.picks.filter(p => p.round === 1).length >= s.team_count
+// 全リーダーが同時に指名する巡の数（サーバーの SIM_ROUNDS と揃える）
+export const SIM_ROUNDS = 3
+
+/** 同時指名にする巡の数。全チームが1人ずつ指名できる巡だけ */
+export function simRounds(s: DraftState): number {
+  return Math.min(SIM_ROUNDS, Math.floor(totalPicks(s) / s.team_count))
 }
 
-/** 1巡目の指名がまだ決まっていないリーダー（指名順の並び） */
+/** いま同時指名をしている巡（1から）。同時指名の巡が全部終わっていれば null */
+export function currentSimRound(s: DraftState): number | null {
+  for (let r = 1; r <= simRounds(s); r++) {
+    if (s.picks.filter(p => p.round === r).length < s.team_count) return r
+  }
+  return null
+}
+
+export function simDone(s: DraftState): boolean {
+  return currentSimRound(s) === null
+}
+
+/** いまの同時指名の巡で、指名がまだ決まっていないリーダー（指名順の並び） */
 export function pendingBidders(s: DraftState): string[] {
-  const done = new Set(s.picks.filter(p => p.round === 1).map(p => p.leader))
+  const r = currentSimRound(s)
+  if (r === null) return []
+  const done = new Set(s.picks.filter(p => p.round === r).map(p => p.leader))
   return (s.order.length ? s.order : s.leaders).filter(l => !done.has(l))
 }
 
-/** 2巡目以降の k 番目（0から）の指名をするリーダー。偶数巡は順番どおり、奇数巡は逆順 */
-export function sequentialLeader(s: DraftState, k: number): string {
-  const T = s.team_count
-  const round = 2 + Math.floor(k / T)
-  const pos = k % T
-  return round % 2 === 0 ? s.order[pos] : s.order[T - 1 - pos]
+/** 同時指名のくじで外れた回数（リーダーごと） */
+export function lossCounts(s: DraftState): Map<string, number> {
+  const counts = new Map<string, number>(s.leaders.map(l => [l, 0]))
+  for (const e of s.r1_events ?? []) {
+    for (const c of e.contests) {
+      for (const l of c.leaders) if (l !== c.winner) counts.set(l, (counts.get(l) ?? 0) + 1)
+    }
+  }
+  return counts
 }
 
-/** 2巡目以降で、いま指名する番のリーダー（1巡目の間は null） */
+/** 1人ずつ指名する巡の順番。外れが多いチームから、同じならルーレットの順 */
+export function priorityOrder(s: DraftState): string[] {
+  const losses = lossCounts(s)
+  const order = s.order.length ? s.order : s.leaders
+  return [...order].sort((a, b) => (losses.get(b) ?? 0) - (losses.get(a) ?? 0) || order.indexOf(a) - order.indexOf(b))
+}
+
+/** 同時指名のあとの k 番目（0から）の指名をするリーダー。毎巡同じ順番 */
+export function sequentialLeader(s: DraftState, k: number): string {
+  const prio = priorityOrder(s)
+  return prio[k % prio.length]
+}
+
+/** 1人ずつ指名する巡で、いま指名する番のリーダー（同時指名の間は null） */
 export function currentLeader(s: DraftState): string | null {
   if (s.phase !== 'drafting' || s.order.length === 0) return null
-  if (s.picks.length >= totalPicks(s) || !round1Done(s)) return null
-  return sequentialLeader(s, s.picks.length - s.team_count)
+  if (s.picks.length >= totalPicks(s) || !simDone(s)) return null
+  return sequentialLeader(s, s.picks.length - simRounds(s) * s.team_count)
 }
 
-/** チームごとの最終的な人数（リーダー以外）。折り返しがあるので順番だけでは決まらない */
+/** チームごとの最終的な人数（リーダー以外） */
 export function slotCounts(s: DraftState): Map<string, number> {
-  const counts = new Map<string, number>(s.order.map(l => [l, 1]))
-  for (let k = 0; k < totalPicks(s) - s.team_count; k++) {
+  const counts = new Map<string, number>(s.order.map(l => [l, simRounds(s)]))
+  for (let k = 0; k < totalPicks(s) - simRounds(s) * s.team_count; k++) {
     const l = sequentialLeader(s, k)
     counts.set(l, (counts.get(l) ?? 0) + 1)
   }

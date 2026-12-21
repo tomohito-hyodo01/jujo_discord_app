@@ -51,7 +51,7 @@ export default function OrderRoulette({ draft, now, onHost }: {
       <div className="td-stage-title">
         <span className="td-badge">DRAFT ORDER</span>
         <h2>指名順ルーレット</h2>
-        <p>1巡目は全リーダーが同時に指名。2巡目はこの順番、3巡目は逆の順番…と巡ごとに折り返します</p>
+        <p>1〜3巡目は全リーダーが同時に指名。4巡目からは外れが多いチームから1人ずつ（外れの数が同じならこの順番）</p>
       </div>
 
       <div className="td-roulette-layout">
@@ -118,7 +118,7 @@ export default function OrderRoulette({ draft, now, onHost }: {
       {finished && (
         <div className="td-finish-banner td-pop-in">
           <div className="td-finish-main">指名順が決まりました！</div>
-          <div className="td-finish-sub">進行役がドラフトを始めると、1巡目は全リーダーが同時に指名します</div>
+          <div className="td-finish-sub">進行役がドラフトを始めると、1巡目を全リーダーが同時に指名します</div>
         </div>
       )}
 
