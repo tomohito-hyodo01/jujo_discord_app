@@ -41,9 +41,10 @@ export function PhotoButton({ label, disabled, small, onPick }: {
         type="button"
         className={small ? 'td-mini td-photo-mini' : 'td-btn td-btn-ghost td-photo-btn'}
         disabled={disabled}
+        title={label}
         onClick={() => input.current?.click()}
       >
-        📷 {label}
+        {small ? '📷' : `📷 ${label}`}
       </button>
       <input
         ref={input}

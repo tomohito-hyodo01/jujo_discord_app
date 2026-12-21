@@ -275,26 +275,20 @@ function HostEntryList({ draft, act, tokens, uploadPhoto }: {
         {draft.participants.map(p => {
           const isCandidate = candidates.has(p.id)
           return (
-            <div key={p.id} className={`td-setup-row td-pop-in ${isCandidate ? 'td-row-candidate' : ''}`}>
-              <Avatar draft={draft} pid={p.id} size={28} />
-              <span className="td-entry-name">{p.name}</span>
-              <PhotoButton
-                small
-                label={p.photo ? '写真' : '＋写真'}
-                disabled={busy === p.id}
-                onPick={async blob => {
-                  setBusy(p.id)
-                  setError((await uploadPhoto(p.id, blob, tokens)) ?? '')
-                  setBusy(null)
-                }}
-              />
-              <PositionSwitch
-                small
-                position={p.position}
-                disabled={busy === p.id}
-                onChange={position => run(p.id, { action: 'set_position', player: p.id, position })}
-              />
-              <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            <div key={p.id} className={`td-setup-row td-setup-row-2 td-pop-in ${isCandidate ? 'td-row-candidate' : ''}`}>
+              {/* 1行目: 名前（だれの行か分かるように、操作のボタンとは分ける） */}
+              <div className="td-entry-top">
+                <Avatar draft={draft} pid={p.id} size={28} />
+                <span className="td-entry-name">{p.name}</span>
+              </div>
+              {/* 2行目: 前 後 候補（右に写真と外す） */}
+              <div className="td-entry-bottom">
+                <PositionSwitch
+                  small
+                  position={p.position}
+                  disabled={busy === p.id}
+                  onChange={position => run(p.id, { action: 'set_position', player: p.id, position })}
+                />
                 <button
                   className={`td-mini td-candidate ${isCandidate ? 'td-candidate-on' : ''}`}
                   disabled={busy === p.id}
@@ -303,6 +297,17 @@ function HostEntryList({ draft, act, tokens, uploadPhoto }: {
                 >
                   {isCandidate ? '★ 候補' : '候補外'}
                 </button>
+                <span style={{ flex: 1 }} />
+                <PhotoButton
+                  small
+                  label={p.photo ? '写真を変える' : '写真を付ける'}
+                  disabled={busy === p.id}
+                  onPick={async blob => {
+                    setBusy(p.id)
+                    setError((await uploadPhoto(p.id, blob, tokens)) ?? '')
+                    setBusy(null)
+                  }}
+                />
                 {removing === p.id ? (
                   <>
                     <button className="td-mini td-mini-danger" disabled={busy === p.id} onClick={() => run(p.id, { action: 'remove', player: p.id })}>外す</button>
