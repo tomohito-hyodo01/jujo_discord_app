@@ -121,46 +121,13 @@ export function useNow(serverNow: () => number, active: boolean): number {
   return now
 }
 
-/** ポータルにログインしている人の Discord ID（ログインしていなければ null） */
-export function portalDiscordId(): string | null {
-  try {
-    const raw = localStorage.getItem('jujo_auth')
-    const id = raw ? JSON.parse(raw)?.userId : null
-    return typeof id === 'string' && id ? id : null
-  } catch {
-    return null
-  }
-}
-
-/** ポータルの管理者か（サーバーに問い合わせる） */
-export async function checkPortalAdmin(): Promise<boolean> {
-  const discordId = portalDiscordId()
-  if (!discordId) return false
-  try {
-    const res = await fetch(`${apiUrl}/api/team-draft/admin-check`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ discord_id: discordId }),
-    })
-    return res.ok && !!(await res.json()).is_admin
-  } catch {
-    return false
-  }
-}
-
 /**
- * ポータルの管理者なら、そのドラフトの進行役の合言葉を受け取って端末に覚えておく。
- * 作った端末でなくても、削除・最初からやり直しなどができるようにするため。
+ * 進行役の合言葉を受け取って端末に覚えておく。進行役のURL（&admin）を開いた人は、
+ * 作った端末でなくても進行役として操作できる。
  */
-export async function claimHostToken(id: string): Promise<string | null> {
-  const discordId = portalDiscordId()
-  if (!discordId) return null
+export async function fetchHostToken(id: string): Promise<string | null> {
   try {
-    const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(id)}/admin-host`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ discord_id: discordId }),
-    })
+    const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(id)}/host-token`, { method: 'POST' })
     if (!res.ok) return null
     const token = (await res.json()).host_token
     if (typeof token !== 'string') return null

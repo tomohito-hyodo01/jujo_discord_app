@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { hostKey, seatKey } from '../../utils/teamDraft'
-import { apiUrl, checkPortalAdmin } from './useDraft'
+import { apiUrl } from './useDraft'
 import DraftRoom from './DraftRoom'
 import './teamDraft.css'
 
@@ -74,15 +74,13 @@ export default function TeamDraftPage() {
  * 「最近のドラフト」の1行。どの行にも「最初から」と「削除」を出す（作った端末でなくても使える）。
  * 「最初から」は参加者はそのままで、抽選・順番・指名の結果を消して参加受付に戻す。
  */
-function RecentRow({ draft, isAdmin, onOpen, onDeleted, onRestarted }: {
+function RecentRow({ draft, onOpen, onDeleted, onRestarted }: {
   draft: RecentDraft
-  isAdmin: boolean
   onOpen: (id: string, admin: boolean) => void
   onDeleted: () => void
   onRestarted: () => void
 }) {
   const hostToken = localStorage.getItem(hostKey(draft.id))
-  const canHost = !!hostToken || isAdmin
   const [confirming, setConfirming] = useState<'delete' | 'restart' | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -121,7 +119,7 @@ function RecentRow({ draft, isAdmin, onOpen, onDeleted, onRestarted }: {
   return (
     <div className="td-recent-item">
       <div className="td-recent-line">
-        <button className="td-recent-row" onClick={() => onOpen(draft.id, canHost)}>
+        <button className="td-recent-row" onClick={() => onOpen(draft.id, true)}>
           <span>{draft.title}{hostToken && <span className="td-recent-mine">進行役</span>}</span>
           <span className="td-hint">
             {draft.participant_count}人・{PHASE_LABEL[draft.phase] ?? draft.phase}
@@ -226,10 +224,8 @@ function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }
   const [teamCount, setTeamCount] = useState(6)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
-  const [isAdmin, setIsAdmin] = useState(false)
 
   useEffect(() => {
-    checkPortalAdmin().then(setIsAdmin)
     fetch(`${apiUrl}/api/team-draft/recent`)
       .then(r => (r.ok ? r.json() : { drafts: [] }))
       .then(data => setRecent(data.drafts ?? []))
@@ -274,7 +270,6 @@ function CreateView({ onOpen }: { onOpen: (id: string, admin: boolean) => void }
             <RecentRow
               key={d.id}
               draft={d}
-              isAdmin={isAdmin}
               onOpen={onOpen}
               onDeleted={() => setRecent(prev => prev.filter(x => x.id !== d.id))}
               onRestarted={() => setRecent(prev => prev.map(x => (x.id === d.id ? { ...x, phase: 'lobby' } : x)))}

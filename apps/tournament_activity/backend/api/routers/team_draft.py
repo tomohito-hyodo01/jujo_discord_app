@@ -115,34 +115,10 @@ def _seat_of(state: dict, seat_token: Optional[str]) -> Optional[str]:
     return None
 
 
-class AdminBody(BaseModel):
-    discord_id: Optional[str] = None
-
-
-async def _is_portal_admin(discord_id: Optional[str]) -> bool:
-    """ポータルの管理者（player_mst.admin_role が 0=管理者 / 1=大会申込管理者）か。
-    ほかの管理者向け操作と同じく、ポータルにログインしている人の Discord ID で判定する"""
-    if not discord_id:
-        return False
-    res = await db.execute_query('player_mst', operation='select', filters={'discord_id': discord_id})
-    rows = res.get('data') or []
-    role = rows[0].get('admin_role') if rows else None
-    return role is not None and role <= 1
-
-
-@router.post("/team-draft/admin-check")
-async def admin_check(body: AdminBody):
-    """ポータルの管理者か（一覧で、ほかの人が作ったドラフトにも削除ボタンを出すかどうか）"""
-    return {'is_admin': await _is_portal_admin(body.discord_id)}
-
-
-@router.post("/team-draft/{draft_id}/admin-host")
-async def admin_host(draft_id: str, body: AdminBody):
-    """ポータルの管理者に、そのドラフトの進行役の合言葉を渡す。
-    作った端末でなくても、管理者なら削除・最初からやり直しなどの進行役の操作ができるようにする"""
+@router.post("/team-draft/{draft_id}/host-token")
+async def host_token(draft_id: str):
+    """進行役の合言葉を渡す。進行役のURL（&admin）を開いた人は、だれでも進行役として操作できる（運営の要望）"""
     await _ensure_table()
-    if not await _is_portal_admin(body.discord_id):
-        raise HTTPException(status_code=403, detail='ポータルの管理者だけが使えます')
     row = await _load(draft_id)
     if not row:
         raise HTTPException(status_code=404, detail='ドラフトが見つかりません')

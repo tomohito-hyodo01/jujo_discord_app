@@ -4,7 +4,7 @@ import {
   LOTTERY_SPIN_MS, R1_SUMMARY_MS, R1_WINNER_HOLD_MS, ROULETTE_SPIN_MS, lotteryEndsAt, nameMap, r1StepReadyAt, rouletteEndsAt,
   seatKey, simRounds, teamColor, pairingEndsAt,
 } from '../../utils/teamDraft'
-import { type DraftAct, apiUrl, claimHostToken, useDraft, useNow } from './useDraft'
+import { type DraftAct, apiUrl, fetchHostToken, useDraft, useNow } from './useDraft'
 import { Spinner } from './effects'
 import LeaderLottery from './LeaderLottery'
 import OrderRoulette from './OrderRoulette'
@@ -23,10 +23,10 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
   const [hostToken, setHostToken] = useState(() => localStorage.getItem(hostKey(id)))
   const [claiming, setClaiming] = useState(() => adminView && !localStorage.getItem(hostKey(id)))
 
-  // 作った端末でなくても、ポータルの管理者なら進行役として操作できるようにする
+  // 進行役のURL（&admin）を開いた人は、作った端末でなくても進行役として操作できる
   useEffect(() => {
     if (!claiming) return
-    claimHostToken(id).then(token => {
+    fetchHostToken(id).then(token => {
       if (token) setHostToken(token)
       setClaiming(false)
     })
@@ -74,7 +74,7 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
       {isHost && <HostPanel draft={draft} now={now} hostToken={hostToken!} act={act} />}
       {adminView && !hostToken && !claiming && (
         <div className="td-error" style={{ marginBottom: 14 }}>
-          この端末は進行役ではありません。別の端末で進行するときは、進行役から「管理用URL」をもらうか、ポータルに管理者でログインしてから開いてください。
+          進行役の画面を開けませんでした。画面を読み直してください。
         </div>
       )}
 
