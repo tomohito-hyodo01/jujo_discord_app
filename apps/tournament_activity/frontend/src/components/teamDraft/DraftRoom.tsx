@@ -200,7 +200,7 @@ function HostEntryList({ draft, act, tokens }: {
 
   return (
     <div className="td-host-entry">
-      <p className="td-hint">👑を押すとリーダー候補から外せます（外した人は抽選に入らず、指名される側になります）。</p>
+      <p className="td-hint">「候補」を押すとリーダー候補から外せます（外した人は抽選に入らず、指名される側になります）。</p>
       <div className="td-setup-list">
         {draft.participants.map(p => {
           const isCandidate = candidates.has(p.id)
@@ -209,12 +209,12 @@ function HostEntryList({ draft, act, tokens }: {
               <span className="td-entry-name">{p.name}</span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                 <button
-                  className={`td-crown ${isCandidate ? 'td-crown-on' : ''}`}
+                  className={`td-mini td-candidate ${isCandidate ? 'td-candidate-on' : ''}`}
                   disabled={busy === p.id}
                   onClick={() => run(p.id, { action: 'set_candidate', player: p.id, on: !isCandidate })}
                   title={isCandidate ? 'リーダー候補から外す' : 'リーダー候補に戻す'}
                 >
-                  👑
+                  候補
                 </button>
                 {removing === p.id ? (
                   <>
