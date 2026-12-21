@@ -3,7 +3,8 @@ import {
   type DraftPick, type DraftState, type R1Event, PICK_REVEAL_MS, R1_CONTEST_SPIN_FROM, R1_CONTEST_SPIN_MS,
   availableIds, clamp01, currentLeader, easeOutCubic, nameMap, pendingBidders, r1EventEndsAt, r1StepCount,
   r1StepReadyAt, r1SummaryAt, currentSimRound, lossCounts, priorityOrder, simRounds, slotCounts,
-  pairPossible, positionOf, canPlay, turnsTaken, POSITION_LABEL, type Position, teamColor, totalPicks, totalRounds,
+  openPairs, pairingEndsAt, positionOf, turnsTaken, POSITION_LABEL,
+  PAIR_SHUFFLE_MS, PAIR_SETTLE_STEP_MS, teamColor, totalRounds,
 } from '../../utils/teamDraft'
 import { Confetti, HostStepButton, Spinner } from './effects'
 import { PositionTag } from './NameInput'
@@ -13,7 +14,7 @@ interface Props {
   now: number
   me: string | null
   isHost: boolean
-  onPick: (playerId: string, player2: string | undefined, pickIndex: number) => Promise<string | null>
+  onPick: (playerId: string, pickIndex: number) => Promise<string | null>
   /** 1〜3巡目の同時指名。leader は進行役が代わりに指名するときだけ渡す */
   onBid: (playerId: string, leader: string | null, attempt: number) => Promise<string | null>
   /** 進行役の画面でだけ渡す。同時指名の一斉公開を1枚ずつめくる */
@@ -25,7 +26,8 @@ interface Props {
  * 1〜3巡目: 全リーダーが同時に指名し、そろったら一斉に公開する。被ったらくじで交渉権を決め、
  *        外れたリーダーは再指名する（外れ1位・外れ2位…）。
  * 4巡目以降: 番のリーダーの端末にだけ「ドラフト指名へ進む」が出て、ほかの人には「選択中」のぐるぐるが出る。
- *        1回の番で前衛1人と後衛1人のペアを指名する（ペアが組めなければ1人）。
+ *        同時指名が終わったら進行役が「ランダムでペアを組む」を押し、全員の画面で高速シャッフルの演出が流れる。
+ *        そのあと1回の番で、前衛・後衛のペアを1組指名する。
  *        順番は、同時指名のくじで外れた回数が多いチームから（同じならルーレットの順）で毎巡同じ。
  *        指名が入ると全員の画面で発表の演出が流れる。
  */
@@ -52,14 +54,19 @@ export default function DraftBoard({ draft, now, me, isHost, onPick, onBid, onHo
   const latestTurn = seqRevealing
     ? draft.picks.filter(p => p.round > nSim && (latest.turn !== undefined ? p.turn === latest.turn : p === latest))
     : []
-  const revealing = r1Revealing || seqRevealing
-  const ready = draft.phase === 'drafting' && !revealing
+  // 発表中のペアは、発表が終わるまで「まだ指名されていないペア」に残しておく
+  const latestTurnPairCount = latestTurn.length > 0 ? 1 : 0
+  const pairEnd = pairingEndsAt(draft)
+  const pairingAnim = pairEnd !== null && now < pairEnd
+  const revealing = r1Revealing || seqRevealing || pairingAnim
+  const needPairs = draft.phase === 'drafting' && currentSimRound(draft) === null && !(draft.pairs?.length)
+  const ready = draft.phase === 'drafting' && !revealing && !needPairs
 
   const leader = currentLeader(draft)
   const pickNo = draft.picks.length
   const turn = turnsTaken(draft)
   const round = simRound ?? nSim + 1 + Math.floor(turn / T)
-  const pairMode = !inRound1 && pairPossible(draft)
+  const pairs = openPairs(draft)
   const losses = lossCounts(draft)
   const available = availableIds(draft)
   const pending = inRound1 ? pendingBidders(draft) : []
@@ -73,10 +80,10 @@ export default function DraftBoard({ draft, now, me, isHost, onPick, onBid, onHo
   // 指名が入ったり一斉公開が始まったら（ほかの端末や取り消しでも）指名画面を閉じる
   useEffect(() => { setPickMode(null) }, [pickNo, attempt])
 
-  const submit = async (player: string, player2?: string) => {
+  const submit = async (player: string) => {
     if (!pickMode) return '指名画面を開き直してください'
     const proxyLeader = pickMode.kind === 'proxy' ? pickMode.leader : null
-    const err = inRound1 ? await onBid(player, proxyLeader, attempt) : await onPick(player, player2, pickNo)
+    const err = inRound1 ? await onBid(player, proxyLeader, attempt) : await onPick(player, pickNo)
     if (!err) {
       if (inRound1 && !proxyLeader) setMyBid({ attempt, player })
       setPickMode(null)
@@ -101,6 +108,7 @@ export default function DraftBoard({ draft, now, me, isHost, onPick, onBid, onHo
     <div className="td-draft">
       {lastEvent && r1Revealing && <Round1Reveal draft={draft} ev={lastEvent} now={now} names={names} onHost={onHost} />}
       {latest && seqRevealing && <PickReveal draft={draft} picks={latestTurn} now={now} names={names} />}
+      {pairingAnim && <PairShuffle draft={draft} now={now} names={names} />}
 
       {pickMode && ready && (
         <PickScreen
@@ -109,13 +117,11 @@ export default function DraftBoard({ draft, now, me, isHost, onPick, onBid, onHo
           leader={pickMode.leader}
           roundLabel={inRound1
             ? (attemptInRound > 0 ? `第${round}巡 の再指名（外れ${round}位）` : `第${round}巡 の指名（全員同時）`)
-            : `第${round}巡 の指名${pairMode ? '（前衛・後衛のペア）' : ''}`}
+            : `第${round}巡 の指名（ペア）`}
           proxy={pickMode.kind === 'proxy'}
           available={available}
-          pair={pairMode}
-          note={inRound1
-            ? 'ほかのリーダーと被ったら、くじ引きで交渉権を決めます'
-            : pairMode ? '前衛から1人、後衛から1人を選んでください' : 'ペアが組めないので、1人を指名します'}
+          pairs={inRound1 ? null : pairs}
+          note={inRound1 ? 'ほかのリーダーと被ったら、くじ引きで交渉権を決めます' : 'ランダムに組まれたペアから1組を選んでください'}
           onClose={() => setPickMode(null)}
           onPick={submit}
         />
@@ -164,10 +170,23 @@ export default function DraftBoard({ draft, now, me, isHost, onPick, onBid, onHo
               ))}
             </div>
           </>
+        ) : leader && needPairs ? (
+          <>
+            <div className="td-turn-round">第{round}巡から　前衛・後衛のペアで指名します</div>
+            <div className="td-turn-main">残りの{available.length}人を、ランダムにペアにします</div>
+            {isHost && onHost ? (
+              <HostStepButton label="🔀 ランダムでペアを組む" disabled={revealing} onClick={() => onHost({ action: 'make_pairs' })} />
+            ) : (
+              <div className="td-turn-waiting">
+                <Spinner size={24} color="#fde047" />
+                <span>進行役がペアを組むのを待っています…</span>
+              </div>
+            )}
+          </>
         ) : leader ? (
           <>
             <div className="td-turn-round">
-              第{round}巡 / 全{totalRounds(draft)}巡（外れが多いチームから・{pairMode ? '前衛と後衛のペアで指名' : '1人を指名'}）　残り{totalPicks(draft) - pickNo}人
+              第{round}巡 / 全{totalRounds(draft)}巡（外れが多いチームから・ペアを1組ずつ指名）　残り{pairs.length}組
             </div>
             <div className="td-prio">
               {priorityOrder(draft).map((l, i) => (
@@ -207,7 +226,16 @@ export default function DraftBoard({ draft, now, me, isHost, onPick, onBid, onHo
 
       <TeamBoard draft={draft} picks={visiblePicks} names={names} activeLeader={revealing ? null : leader} />
 
-      {draft.phase === 'drafting' && (
+      {draft.phase === 'drafting' && !pairingAnim && (draft.pairs?.length ?? 0) > 0 ? (
+        <div className="td-pool">
+          <div className="td-pool-head">まだ指名されていないペア（{pairs.length + latestTurnPairCount}組）</div>
+          <div className="td-pair-list">
+            {(draft.pairs ?? [])
+              .filter(pair => !pair.some(id => visiblePicks.some(v => v.player === id)))
+              .map(pair => <PairCard key={pair.join('-')} draft={draft} pair={pair} names={names} />)}
+          </div>
+        </div>
+      ) : draft.phase === 'drafting' && (
         <div className="td-pool">
           <div className="td-pool-head">まだ指名されていない選手（{draft.participants.length - T - visiblePicks.length}人）</div>
           <div className="td-pool-list">
@@ -320,7 +348,7 @@ function Round1Reveal({ draft, ev, now, names, onHost }: {
                 <div className="td-finish-sub">
                   {round < nSim
                     ? `${round + 1}巡目も全リーダーが同時に指名します`
-                    : `${round + 1}巡目からは、外れが多いチームから前衛・後衛のペアで指名します`}
+                    : `${round + 1}巡目からは、残りの選手をランダムにペアにして、外れが多いチームから1組ずつ指名します`}
                 </div>
               </>
             )}
@@ -379,11 +407,27 @@ function ContestLottery({ draft, contest, elapsed, names }: {
   )
 }
 
+/** ペア1組（前衛・後衛の印つき）。指名画面と一覧で使う */
+function PairCard({ draft, pair, names, selected, onClick }: {
+  draft: DraftState; pair: string[]; names: Map<string, string>; selected?: boolean; onClick?: () => void
+}) {
+  const body = pair.map(id => (
+    <span key={id} className="td-pair-member">
+      <PositionTag position={positionOf(draft, id)} />{names.get(id)}
+    </span>
+  ))
+  return onClick ? (
+    <button className={`td-pair-card td-pair-btn ${selected ? 'td-pick-selected' : ''}`} onClick={onClick}>{body}</button>
+  ) : (
+    <div className="td-pair-card">{body}</div>
+  )
+}
+
 /**
  * 指名画面（全画面）。番のリーダーの端末、または進行役の代理指名で開く。
- * pair のときは前衛から1人・後衛から1人を選ぶ（ポジション未設定の人はどちらの欄にも出る）。
+ * pairs があれば（4巡目以降）ペアを1組選ぶ。無ければ（同時指名の巡）1人を選ぶ。
  */
-function PickScreen({ draft, names, leader, roundLabel, proxy, available, pair, note, onClose, onPick }: {
+function PickScreen({ draft, names, leader, roundLabel, proxy, available, pairs, note, onClose, onPick }: {
   draft: DraftState
   names: Map<string, string>
   leader: string
@@ -391,46 +435,26 @@ function PickScreen({ draft, names, leader, roundLabel, proxy, available, pair, 
   proxy: boolean
   note?: string
   available: string[]
-  pair: boolean
+  pairs: string[][] | null
   onClose: () => void
-  onPick: (player: string, player2?: string) => Promise<string | null>
+  onPick: (player: string) => Promise<string | null>
 }) {
+  // 選んだ選手のID（ペアのときはペアの1人目）
   const [selected, setSelected] = useState<string | null>(null)
-  const [front, setFront] = useState<string | null>(null)
-  const [back, setBack] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const color = teamColor(draft, leader)
   const members = draft.picks.filter(p => p.leader === leader).map(p => names.get(p.player))
-  const ready = pair ? !!front && !!back : !!selected
+  const selectedPair = pairs?.find(p => p[0] === selected) ?? null
 
   const submit = async () => {
-    if (!ready) return
+    if (!selected) return
     setSending(true)
     setError('')
-    const err = pair ? await onPick(front!, back!) : await onPick(selected!)
+    const err = await onPick(selected)
     setSending(false)
     if (err) setError(err)
   }
-
-  const grid = (ids: string[], current: string | null, choose: (id: string | null) => void, other: string | null) => (
-    <div className="td-pick-grid">
-      {ids.map(id => (
-        <button
-          key={id}
-          className={`td-pick-btn ${current === id ? 'td-pick-selected' : ''}`}
-          disabled={id === other}
-          onClick={() => { choose(current === id ? null : id); setError('') }}
-        >
-          {names.get(id)}
-          {!pair && <PositionTag position={positionOf(draft, id)} />}
-        </button>
-      ))}
-      {ids.length === 0 && <div className="td-hint">選べる人がいません</div>}
-    </div>
-  )
-
-  const side = (pos: Position) => available.filter(id => canPlay(positionOf(draft, id), pos))
 
   return (
     <div className="td-pick-screen" style={{ ['--team' as string]: color }}>
@@ -448,38 +472,47 @@ function PickScreen({ draft, names, leader, roundLabel, proxy, available, pair, 
           いまのメンバー: 👑 {names.get(leader)}{members.length > 0 && `、${members.join('、')}`}
         </div>
         {note && <div className="td-hint">{note}</div>}
-        {pair ? (
+        {pairs ? (
           <>
-            <div className="td-pick-head">
-              <span className="td-pos-tag td-pos-front">前</span> 前衛を1人{front && <>：<b>{names.get(front)}</b></>}
+            <div className="td-pick-head">指名するペアをタップしてください（{pairs.length}組）</div>
+            <div className="td-pair-list">
+              {pairs.map(pair => (
+                <PairCard
+                  key={pair.join('-')}
+                  draft={draft}
+                  pair={pair}
+                  names={names}
+                  selected={selected === pair[0]}
+                  onClick={() => { setSelected(pair[0]); setError('') }}
+                />
+              ))}
             </div>
-            {grid(side('front'), front, setFront, back)}
-            <div className="td-pick-head">
-              <span className="td-pos-tag td-pos-back">後</span> 後衛を1人{back && <>：<b>{names.get(back)}</b></>}
-            </div>
-            {grid(side('back'), back, setBack, front)}
           </>
         ) : (
           <>
             <div className="td-pick-head">指名する選手をタップしてください（{available.length}人）</div>
-            {grid(available, selected, setSelected, null)}
+            <div className="td-pick-grid">
+              {available.map(id => (
+                <button
+                  key={id}
+                  className={`td-pick-btn ${selected === id ? 'td-pick-selected' : ''}`}
+                  onClick={() => { setSelected(id); setError('') }}
+                >
+                  {names.get(id)}<PositionTag position={positionOf(draft, id)} />
+                </button>
+              ))}
+            </div>
           </>
         )}
-        {ready && (
+        {selected && (
           <div className="td-pick-confirm">
             <span>
-              {pair
-                ? <>前衛 <b>{names.get(front!)}</b> と 後衛 <b>{names.get(back!)}</b> のペアを指名しますか？</>
-                : <><b>{names.get(selected!)}</b> さんを指名しますか？</>}
+              {selectedPair
+                ? <><b>{selectedPair.map(id => names.get(id)).join(' ・ ')}</b> {selectedPair.length > 1 ? 'のペア' : 'さん'}を指名しますか？</>
+                : <><b>{names.get(selected)}</b> さんを指名しますか？</>}
             </span>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                className="td-btn td-btn-ghost"
-                onClick={() => { setSelected(null); setFront(null); setBack(null) }}
-                disabled={sending}
-              >
-                やめる
-              </button>
+              <button className="td-btn td-btn-ghost" onClick={() => setSelected(null)} disabled={sending}>やめる</button>
               <button className="td-btn td-btn-primary" onClick={submit} disabled={sending}>
                 {sending ? '送信中…' : '指名する'}
               </button>
@@ -487,6 +520,44 @@ function PickScreen({ draft, names, leader, roundLabel, proxy, available, pair, 
           </div>
         )}
         {error && <div className="td-error">{error}</div>}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * ペア分けの演出（全員の画面に同時に出る）。はじめは全員の名前が高速で入れ替わり、
+ * 1組ずつ止まってペアが決まる。並びは時刻から決めるので、どの端末でも同じ動きになる。
+ */
+function PairShuffle({ draft, now, names }: { draft: DraftState; now: number; names: Map<string, string> }) {
+  const pairs = draft.pairs ?? []
+  const e = now - (draft.pairing_at ?? now)
+  const everyone = pairs.flat()
+  const tick = Math.floor(e / 70)
+  const settled = (i: number) => e >= PAIR_SHUFFLE_MS + (i + 1) * PAIR_SETTLE_STEP_MS
+  const doneCount = pairs.filter((_, i) => settled(i)).length
+  const all = doneCount === pairs.length
+  const spin = (i: number, k: number) => everyone[(tick * 7 + i * 5 + k * 11) % everyone.length]
+  return (
+    <div className="td-reveal-overlay" style={{ ['--team' as string]: '#a855f7' }}>
+      {all && <Confetti burstKey={`pairs-${draft.pairing_at}`} colors={['#38bdf8', '#f472b6', '#fde047']} origin={0.4} />}
+      <div className="td-reveal-inner td-pair-inner">
+        <div className="td-reveal-header td-slide-down">🔀 ランダムペア</div>
+        <div className="td-reveal-kicker">{all ? 'ペアが決まりました！' : `ペアを組んでいます…（${doneCount} / ${pairs.length}）`}</div>
+        <div className="td-pair-shuffle">
+          {pairs.map((pair, i) => (
+            <div key={i} className={`td-pair-card ${settled(i) ? 'td-pair-settled td-slam' : 'td-pair-spinning'}`}>
+              {pair.map((id, k) => {
+                const shown = settled(i) ? id : spin(i, k)
+                return (
+                  <span key={k} className="td-pair-member">
+                    <PositionTag position={settled(i) ? positionOf(draft, id) : null} />{names.get(shown)}
+                  </span>
+                )
+              })}
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   )

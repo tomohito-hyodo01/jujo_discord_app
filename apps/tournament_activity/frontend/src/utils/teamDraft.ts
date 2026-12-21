@@ -63,6 +63,10 @@ export interface DraftState {
   /** 1巡目で指名を済ませたリーダー（中身は一斉公開まで返ってこない） */
   bid_leaders: string[]
   r1_events: R1Event[]
+  /** 4巡目以降に指名するペア（進行役がランダムに組む。前衛を先に並べる。余りは1人の組） */
+  pairs?: string[][]
+  /** ペアを組んだ時刻。ここからシャッフルの演出が流れる */
+  pairing_at?: number | null
   draft_started_at: number | null
   done_at: number | null
 }
@@ -134,8 +138,18 @@ export function totalPicks(s: DraftState): number {
   return s.participants.length - s.team_count
 }
 
+/** 全部で何巡になるか。4巡目以降はペア（2人）を1回の番で取るので、その分少なくなる */
 export function totalRounds(s: DraftState): number {
-  return Math.ceil(totalPicks(s) / s.team_count)
+  const n = simRounds(s)
+  const restAfterSim = totalPicks(s) - n * s.team_count
+  if (restAfterSim <= 0) return n
+  let turns: number
+  if (s.pairs?.length) {
+    turns = turnsTaken(s) + openPairs(s).length
+  } else {
+    turns = Math.ceil(restAfterSim / 2)
+  }
+  return n + Math.ceil(turns / s.team_count)
 }
 
 // 全リーダーが同時に指名する巡の数（サーバーの SIM_ROUNDS と揃える）
@@ -212,31 +226,26 @@ export function positionOf(s: DraftState, pid: string): Position | null {
   return s.participants.find(p => p.id === pid)?.position ?? null
 }
 
-/** そのポジションで出られるか（ポジション未設定の人はどちらでも） */
-export function canPlay(position: Position | null, side: Position): boolean {
-  return position === null || position === side
+/** まだ指名されていないペア */
+export function openPairs(s: DraftState): string[][] {
+  const taken = new Set(s.picks.map(p => p.player))
+  return (s.pairs ?? []).filter(pair => !pair.some(id => taken.has(id)))
 }
 
-/** 前衛・後衛・未設定の人数から、ペアが組めるか */
-function pairPossibleCounts(front: number, back: number, free: number): boolean {
-  return (front > 0 && (back > 0 || free > 0)) || (back > 0 && free > 0) || free >= 2
-}
+// ペア分けの演出: しばらく全員の名前を高速でシャッフルし、1組ずつ止めていく
+export const PAIR_SHUFFLE_MS = 1600
+export const PAIR_SETTLE_STEP_MS = 380
+export const PAIR_HOLD_MS = 2600
 
-/** 残りの選手で、前衛1人と後衛1人のペアが組めるか（サーバーの pair_possible と揃える） */
-export function pairPossible(s: DraftState): boolean {
-  let front = 0, back = 0, free = 0
-  for (const id of availableIds(s)) {
-    const p = positionOf(s, id)
-    if (p === 'front') front++
-    else if (p === 'back') back++
-    else free++
-  }
-  return pairPossibleCounts(front, back, free)
+/** ペア分けの演出が終わる時刻（ペアがまだ無ければ null） */
+export function pairingEndsAt(s: DraftState): number | null {
+  if (!s.pairing_at || !s.pairs?.length) return null
+  return s.pairing_at + PAIR_SHUFFLE_MS + s.pairs.length * PAIR_SETTLE_STEP_MS + PAIR_HOLD_MS
 }
 
 /**
  * チームごとの最終的な人数（リーダー以外）の見込み。
- * 4巡目以降は、残りの前衛・後衛の数から、ペアが組めるあいだは2人ずつ取るとして数える。
+ * 4巡目以降は、残りのペアを2人の組から順に、外れが多い順の番で取るとして数える。
  */
 export function slotCounts(s: DraftState): Map<string, number> {
   const counts = new Map<string, number>(s.order.map(l => [l, s.picks.filter(p => p.leader === l).length]))
@@ -244,27 +253,18 @@ export function slotCounts(s: DraftState): Map<string, number> {
     for (const l of s.order) counts.set(l, simRounds(s))
     return counts
   }
-  let front = 0, back = 0, free = 0
-  for (const id of availableIds(s)) {
-    const p = positionOf(s, id)
-    if (p === 'front') front++
-    else if (p === 'back') back++
-    else free++
+  let sizes: number[]
+  if (s.pairs?.length) {
+    sizes = openPairs(s).map(p => p.length).sort((a, b) => b - a)
+  } else {
+    // ペアを組む前は、残りの人数を2人ずつ（最後に1人余れば1人）として数える
+    const rest = totalPicks(s) - s.picks.length
+    sizes = [...Array(Math.floor(rest / 2)).fill(2), ...(rest % 2 ? [1] : [])]
   }
-  let remaining = totalPicks(s) - s.picks.length
-  for (let k = turnsTaken(s); remaining > 0; k++) {
-    const l = sequentialLeader(s, k)
-    let take = 1
-    if (pairPossibleCounts(front, back, free)) {
-      take = 2
-      if (front > 0) front--; else free--
-      if (back > 0) back--; else free--
-    } else if (front > 0) front--
-    else if (back > 0) back--
-    else free--
-    remaining -= take
-    counts.set(l, (counts.get(l) ?? 0) + take)
-  }
+  sizes.forEach((size, i) => {
+    const l = sequentialLeader(s, turnsTaken(s) + i)
+    counts.set(l, (counts.get(l) ?? 0) + size)
+  })
   return counts
 }
 

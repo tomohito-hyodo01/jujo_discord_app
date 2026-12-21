@@ -603,3 +603,22 @@
 .td-pos-back { background: #f472b6; }
 .td-reveal-pair { display: flex; gap: 28px; justify-content: center; flex-wrap: wrap; }
 .td-reveal-pos { font-size: 14px; letter-spacing: .2em; color: #fde047; margin-bottom: 4px; }
+
+/* ランダムペア */
+.td-pair-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.td-pair-card {
+  display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px;
+  background: #111827; border: 1px solid #334155; text-align: left; color: #e2e8f0; font-size: 14px;
+}
+.td-pair-btn { cursor: pointer; font: inherit; }
+.td-pair-btn:hover { border-color: #64748b; }
+.td-pair-member { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+.td-pair-member .td-pos-tag { margin-left: 0; }
+.td-pair-shuffle {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px;
+  width: 100%; margin-top: 18px;
+}
+.td-pair-spinning { opacity: .75; filter: blur(.4px); border-style: dashed; }
+.td-pair-spinning .td-pair-member { color: #94a3b8; }
+.td-pair-settled { border-color: #fde047; box-shadow: 0 0 16px #fde04766; background: #1e1b10; }
+.td-pair-inner { width: min(92vw, 820px); }

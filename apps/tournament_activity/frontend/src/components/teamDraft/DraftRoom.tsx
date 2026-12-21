@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import {
   type DraftState, type Seat, PICK_REVEAL_MS, ANNOUNCE_STEP_MS, announceStartsAt, draftUrl, hostKey, hostUrl, loadSeat,
   LOTTERY_SPIN_MS, R1_SUMMARY_MS, R1_WINNER_HOLD_MS, ROULETTE_SPIN_MS, lotteryEndsAt, nameMap, r1StepReadyAt, rouletteEndsAt,
-  seatKey, simRounds, teamColor,
+  seatKey, simRounds, teamColor, pairingEndsAt,
 } from '../../utils/teamDraft'
 import { type DraftAct, apiUrl, useDraft, useNow } from './useDraft'
 import { Spinner } from './effects'
@@ -74,7 +74,7 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
         // 抽選の演出が終わってから知らせる（先に出すと結果が見えてしまう）
         <div className="td-welcome td-leader-notice td-pop-in" style={{ ['--team' as string]: teamColor(draft, me.id) }}>
           <div className="td-welcome-title">👑 あなたはリーダーに選ばれました！</div>
-          <p className="td-hint">ドラフトが始まると「ドラフト指名へ進む」が出ます。1〜3巡目は全リーダーが同時に指名し、4巡目からは自分の番に（前衛・後衛のペアで指名）出ます。この画面を開いたままお待ちください。</p>
+          <p className="td-hint">ドラフトが始まると「ドラフト指名へ進む」が出ます。1〜3巡目は全リーダーが同時に指名し、4巡目からはランダムに組んだ前衛・後衛のペアを、自分の番に1組指名します。この画面を開いたままお待ちください。</p>
         </div>
       )}
 
@@ -87,7 +87,7 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
         {(draft.phase === 'drafting' || (draft.phase === 'done' && now < announceStartsAt(draft))) && (
           <DraftBoard
             draft={draft} now={now} me={me?.id ?? null} isHost={isHost}
-            onPick={async (player, player2, pickIndex) => (await act({ action: 'pick', player, player2, pick_index: pickIndex }, tokens)).error}
+            onPick={async (player, pickIndex) => (await act({ action: 'pick', player, pick_index: pickIndex }, tokens)).error}
             onHost={hostAct}
             onBid={async (player, leader, attempt) =>
               (await act({ action: 'bid', player, attempt, ...(leader ? { leader } : {}) }, tokens)).error}
@@ -114,7 +114,8 @@ function isAnimating(d: DraftState, now: number): boolean {
       const ev = d.r1_events?.[d.r1_events.length - 1]
       // 一斉公開は、めくっている間とくじの間だけ毎フレーム描く
       const revealing = !!ev && now < r1StepReadyAt(ev) + R1_WINNER_HOLD_MS + R1_SUMMARY_MS + 200
-      return revealing || (!!last && now - last.at < PICK_REVEAL_MS + 200)
+      const pairEnd = pairingEndsAt(d)
+      return revealing || (!!last && now - last.at < PICK_REVEAL_MS + 200) || (pairEnd !== null && now < pairEnd + 200)
     }
     case 'done': return now < announceStartsAt(d) + d.team_count * ANNOUNCE_STEP_MS + 12000
     default: return false
