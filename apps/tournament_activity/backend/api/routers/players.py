@@ -12,7 +12,9 @@ from typing import Optional
 from api.database import db
 from api.jsta_utils import normalize_jsta_number
 import aiomysql
+import httpx
 import json
+import os
 import csv
 import io
 
@@ -462,11 +464,48 @@ async def _register_player(player: PlayerCreate) -> tuple[dict, bool]:
     raise HTTPException(status_code=500, detail="選手の登録結果を取得できませんでした")
 
 
+# 新しく入った人の選手登録を知らせるチャンネル（「メンバー関連」。Botの参加通知と同じ場所）
+MEMBER_CHANNEL_ID = os.getenv('MEMBER_CHANNEL_ID', '1584089188033364118')
+
+
+def _is_self_registration(player: PlayerCreate) -> bool:
+    """ログインした本人が自分の選手情報を登録したか
+
+    大会申込でペアを追加したときや、管理者が代わりに登録したときは discord_id が無いか、
+    登録者と一致しないので対象外にする。
+    """
+    return bool(player.discord_id) and player.discord_id == player.created_by
+
+
+async def _notify_player_registered(row: dict):
+    """「メンバー関連」チャンネルに、選手登録を終えたことを知らせる。失敗しても登録は止めない"""
+    token = os.getenv('DISCORD_BOT_TOKEN', '')
+    if not token or not MEMBER_CHANNEL_ID:
+        print('⚠️ 選手登録通知: DISCORD_BOT_TOKEN または MEMBER_CHANNEL_ID が未設定')
+        return
+    name = row.get('player_name') or ''
+    content = f'{name}さんがポータルサイトの選手登録を終えました。'
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await client.post(
+                f'https://discord.com/api/v10/channels/{MEMBER_CHANNEL_ID}/messages',
+                headers={'Authorization': f'Bot {token}', 'Content-Type': 'application/json'},
+                json={'content': content, 'allowed_mentions': {'parse': []}},
+                timeout=5.0,
+            )
+        if res.status_code not in (200, 201):
+            print(f'⚠️ 選手登録通知失敗: status={res.status_code} body={res.text[:200]}')
+    except Exception as e:
+        print(f'⚠️ 選手登録通知失敗: {e}')
+
+
 @router.post("/players")
 async def create_player(player: PlayerCreate):
     """新規選手を登録"""
     try:
-        row, _created = await _register_player(player)
+        row, created = await _register_player(player)
+        if created and _is_self_registration(player):
+            await _notify_player_registered(row)
         return row
     except HTTPException:
         raise
