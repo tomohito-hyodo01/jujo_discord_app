@@ -174,9 +174,10 @@ export default function DraftBoard({ draft, now, me, isHost, onPick, onBid, onHo
           <>
             <div className="td-turn-round">第{round}巡から　前衛・後衛のペアで指名します</div>
             <div className="td-turn-main">残りの{available.length}人を、ランダムにペアにします</div>
-            {isHost && onHost ? (
-              <HostStepButton label="🔀 ランダムでペアを組む" disabled={revealing} onClick={() => onHost({ action: 'make_pairs' })} />
-            ) : (
+            {/* 3巡目の一斉公開中は、公開の「めくる」ボタンと同じ場所に重なるので出さない */}
+            {isHost && onHost && !revealing ? (
+              <HostStepButton label="🔀 ランダムでペアを組む" onClick={() => onHost({ action: 'make_pairs' })} />
+            ) : revealing ? null : (
               <div className="td-turn-waiting">
                 <Spinner size={24} color="#fde047" />
                 <span>進行役がペアを組むのを待っています…</span>
