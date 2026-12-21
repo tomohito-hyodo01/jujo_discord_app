@@ -115,7 +115,6 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
   const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState('')
   const candidates = new Set(draft.leader_candidates)
-  const taken = draft.participants.map(p => p.name)
 
   const join = async (name: string) => {
     const { error: err, data } = await act({ action: 'join', name }, tokens)
@@ -151,9 +150,9 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat }: {
         </div>
       ) : (
         <div className="td-welcome td-pop-in">
-          <div className="td-welcome-title">名前を選んで「参加する」を押してください</div>
+          <div className="td-welcome-title">名前を入れて「参加する」を押してください</div>
           <p className="td-hint">見るだけの人は参加しなくてもかまいません。</p>
-          <NameInput taken={taken} submitLabel="参加する" onSubmit={join} />
+          <NameInput submitLabel="参加する" onSubmit={join} />
         </div>
       )}
 
@@ -234,7 +233,6 @@ function HostEntryList({ draft, act, tokens }: {
       <div className="td-host-add">
         <div className="td-pool-head">スマホを持っていない人を代わりに追加</div>
         <NameInput
-          taken={draft.participants.map(p => p.name)}
           submitLabel="追加"
           onSubmit={async name => (await act({ action: 'add', name }, tokens)).error}
         />

@@ -101,21 +101,6 @@ def _seat_of(state: dict, seat_token: Optional[str]) -> Optional[str]:
     return None
 
 
-@router.get("/team-draft/candidates")
-async def get_candidates():
-    """参加者の候補（正会員・準会員の名前だけ）。ログイン不要のページから呼ぶので名前以外は返さない"""
-    async with db.pool.acquire() as conn:
-        async with conn.cursor(aiomysql.DictCursor) as cur:
-            await cur.execute(
-                "SELECT player_name, player_name_kana FROM player_mst "
-                "WHERE member_level IN (0, 1) AND discord_id IS NOT NULL AND discord_id <> '' "
-                "ORDER BY COALESCE(NULLIF(player_name_kana, ''), player_name)"
-            )
-            rows = await cur.fetchall()
-    names = logic.normalize_names([r['player_name'] for r in rows if r.get('player_name')])
-    return {'names': names}
-
-
 @router.get("/team-draft/recent")
 async def get_recent():
     """直近14日に作られたドラフト（URLを無くしたとき用）"""

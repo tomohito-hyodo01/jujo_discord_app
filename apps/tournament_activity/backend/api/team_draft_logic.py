@@ -47,21 +47,6 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def normalize_names(names: List[str]) -> List[str]:
-    """前後の空白を除き、空欄と重複を落とす（順番は保つ）"""
-    seen = set()
-    result = []
-    for raw in names or []:
-        name = ' '.join(str(raw).split())
-        if not name or name in seen:
-            continue
-        if len(name) > MAX_NAME_LENGTH:
-            raise DraftError(f'名前が長すぎます（{MAX_NAME_LENGTH}文字まで）: {name}')
-        seen.add(name)
-        result.append(name)
-    return result
-
-
 def clean_title(title: Optional[str]) -> str:
     return ' '.join(str(title or '').split())[:60] or 'チーム分けドラフト'
 
