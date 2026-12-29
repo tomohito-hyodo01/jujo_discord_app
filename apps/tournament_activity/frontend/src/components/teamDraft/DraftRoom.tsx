@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   type DraftState, type Seat, PICK_REVEAL_MS, ANNOUNCE_STEP_MS, announceStartsAt, draftUrl, hostKey, hostUrl, loadSeat,
   LOTTERY_SPIN_MS, R1_SUMMARY_MS, R1_WINNER_HOLD_MS, ROULETTE_SPIN_MS, lotteryEndsAt, nameMap, r1StepReadyAt, rouletteEndsAt,
-  seatKey, simRounds, teamColor, pairingEndsAt,
+  seatKey, simRounds, teamColor, pairingEndsAt, viewUrl,
 } from '../../utils/teamDraft'
 import { type DraftAct, apiUrl, fetchHostToken, useDraft, useNow } from './useDraft'
 import { Spinner } from './effects'
@@ -19,7 +19,7 @@ import { Avatar, PhotoButton } from './Avatar'
  * 進行役メニューは、進行役の画面（adminView = URLに &admin）で、かつ進行役の合言葉がある
  * 端末（作った端末・管理用URLを開いた端末）でだけ出す。
  */
-export default function DraftRoom({ id, adminView }: { id: string; adminView: boolean }) {
+export default function DraftRoom({ id, adminView, viewOnly = false }: { id: string; adminView: boolean; viewOnly?: boolean }) {
   const { draft, error, serverNow, act, uploadPhoto } = useDraft(id)
   const [hostToken, setHostToken] = useState(() => localStorage.getItem(hostKey(id)))
   const [claiming, setClaiming] = useState(() => adminView && !localStorage.getItem(hostKey(id)))
@@ -46,7 +46,8 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
 
   const isHost = adminView && !!hostToken
   // 進行役に外されたときなど、参加者の一覧に無ければ参加していない扱いにする
-  const me = seat && draft.participants.find(p => p.id === seat.id) ? seat : null
+  // 閲覧用URLでは、この端末で参加していても参加者として扱わない（見るだけ）
+  const me = !viewOnly && seat && draft.participants.find(p => p.id === seat.id) ? seat : null
   const myName = me ? draft.participants.find(p => p.id === me.id)?.name : null
   const tokens = { host: isHost ? hostToken : null, seat: me?.token ?? null }
   // 進行役が演出を1人分ずつ進める操作（進行役の画面でだけ渡す）
@@ -68,7 +69,7 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
           <div className="td-hint">{draft.team_count}チーム ／ 参加 {draft.participants.length}人</div>
         </div>
         <div className="td-me">
-          {myName ? <>👤 <b>{myName}</b> さんとして参加中</> : draft.phase === 'lobby' ? null : '観戦中'}
+          {viewOnly ? '👀 閲覧中' : myName ? <>👤 <b>{myName}</b> さんとして参加中</> : draft.phase === 'lobby' ? null : '観戦中'}
         </div>
       </header>
 
@@ -93,7 +94,7 @@ export default function DraftRoom({ id, adminView }: { id: string; adminView: bo
         {draft.phase === 'lobby' && (
           <Lobby
             draft={draft} isHost={isHost} me={me} myName={myName ?? null} act={act} tokens={tokens} onSeat={saveSeat}
-            uploadPhoto={uploadPhoto}
+            uploadPhoto={uploadPhoto} viewOnly={viewOnly}
           />
         )}
         {draft.phase === 'leader_lottery' && <LeaderLottery draft={draft} now={now} onHost={hostAct} />}
@@ -147,8 +148,9 @@ function startProblems(d: DraftState): string[] {
 
 type UploadPhoto = (player: string, photo: Blob, tokens: { host?: string | null; seat?: string | null }) => Promise<string | null>
 
-function Lobby({ draft, isHost, me, myName, act, tokens, onSeat, uploadPhoto }: {
+function Lobby({ draft, isHost, me, myName, act, tokens, onSeat, uploadPhoto, viewOnly }: {
   uploadPhoto: UploadPhoto
+  viewOnly: boolean
   draft: DraftState
   isHost: boolean
   me: Seat | null
@@ -192,7 +194,12 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat, uploadPhoto }: 
         <p>{isHost ? '参加者がそろったら「リーダー抽選スタート」を押してください' : '進行役が始めると、この画面で抽選の様子が流れます'}</p>
       </div>
 
-      {me ? (
+      {viewOnly ? (
+        <div className="td-welcome td-pop-in">
+          <div className="td-welcome-title">👀 閲覧用の画面です</div>
+          <p className="td-hint">参加はせずに、抽選・指名の様子をこの画面で見られます。このまま開いておいてください。</p>
+        </div>
+      ) : me ? (
         <div className="td-welcome td-joined td-pop-in">
           <div className="td-welcome-title">
             ✅{' '}
@@ -510,6 +517,7 @@ function HostPanel({ draft, now, hostToken, act }: {
     <div className="td-host">
       <div className="td-host-head">🎙 進行役メニュー</div>
       <CopyRow label="参加者用URL（全員に配る）" url={draftUrl(draft.id)} />
+      <CopyRow label="閲覧用URL（参加せずに見るだけの人に配る）" url={viewUrl(draft.id)} />
       <CopyRow label="管理用URL（別の端末で進行するとき用。参加者には配らない）" url={hostUrl(draft.id, hostToken)} secret />
 
       {draft.phase === 'lobby' && <Settings draft={draft} busy={busy} onSave={body => run({ action: 'configure', ...body })} />}
