@@ -20,6 +20,8 @@ interface Route {
   id: string | null
   /** 進行役の画面（&admin）で開いているか */
   admin: boolean
+  /** 閲覧用URL（&view）で開いているか。参加も操作もできず、見るだけ */
+  view: boolean
 }
 
 /**
@@ -34,7 +36,7 @@ function readRoute(): Route {
     localStorage.setItem(hostKey(id), host)
     window.history.replaceState({}, '', `${window.location.pathname}?id=${id}&admin`)
   }
-  return { id, admin: params.has('admin') }
+  return { id, admin: params.has('admin'), view: params.has('view') }
 }
 
 /**
@@ -42,6 +44,7 @@ function readRoute(): Route {
  *
  * ?id= があればそのドラフトを開き、無ければ新しく作る画面を出す。
  * ?id=…（参加者用URL）はだれが開いても参加者の画面、?id=…&admin は進行役の画面。
+ * ?id=…&view（閲覧用URL）は、参加も操作もできない見るだけの画面。
  * 進行役の画面は、作った端末（と管理用URLを開いた端末）でだけ進行役メニューが出る。
  */
 export default function TeamDraftPage() {
@@ -55,7 +58,7 @@ export default function TeamDraftPage() {
 
   const open = (draftId: string, admin: boolean) => {
     window.history.pushState({}, '', `${window.location.pathname}?id=${draftId}${admin ? '&admin' : ''}`)
-    setRoute({ id: draftId, admin })
+    setRoute({ id: draftId, admin, view: false })
   }
 
   return (
@@ -63,7 +66,7 @@ export default function TeamDraftPage() {
       <div className="td-bg" />
       <div className="td-container">
         {route.id
-          ? <DraftRoom key={`${route.id}-${route.admin}`} id={route.id} adminView={route.admin} />
+          ? <DraftRoom key={`${route.id}-${route.admin}-${route.view}`} id={route.id} adminView={route.admin && !route.view} viewOnly={route.view} />
           : <CreateView onOpen={open} />}
       </div>
     </div>

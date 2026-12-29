@@ -357,6 +357,11 @@ export function adminUrl(id: string, location: { origin: string; pathname: strin
 }
 
 /** 別の端末で進行するための管理用URL。開いた端末に合言葉を保存するので、参加者には配らない */
+/** 閲覧用URL。開いた人は参加も操作もできず、様子を見るだけ */
+export function viewUrl(id: string, location: { origin: string; pathname: string } = window.location): string {
+  return `${draftUrl(id, location)}&view`
+}
+
 export function hostUrl(id: string, token: string, location: { origin: string; pathname: string } = window.location): string {
   return `${adminUrl(id, location)}&host=${encodeURIComponent(token)}`
 }
