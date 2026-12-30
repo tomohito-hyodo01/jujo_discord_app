@@ -75,7 +75,9 @@ async def _ensure_table():
 
 def _public(draft_id: str, state: dict, version: int) -> dict:
     """画面に返す形。合言葉（seats）と、公開前の1巡目の指名（bids）は含めない"""
-    body = {k: v for k, v in state.items() if k not in ('seats', 'next_pid', 'bids')}
+    body = {k: v for k, v in state.items() if k not in ('seats', 'next_pid', 'bids', 'passcode')}
+    # パスコードそのものは返さず、設定されているかだけ返す
+    body['has_passcode'] = bool(state.get('passcode'))
     # だれが指名を済ませたかだけ返す（中身は全員そろって一斉に公開するまで秘密）
     body['bid_leaders'] = list((state.get('bids') or {}).keys())
     body.setdefault('r1_events', [])
@@ -109,6 +111,7 @@ class ActionBody(BaseModel):
     player: Optional[str] = None     # pick / remove / set_candidate
     position: Optional[str] = None   # join / add（'front' 前衛 / 'back' 後衛）
     player2: Optional[str] = None    # add_preset_pair（ペアのもう1人）
+    passcode: Optional[str] = None   # join / set_passcode
     on: Optional[bool] = None        # set_candidate
     pick_index: Optional[int] = None
     leader: Optional[str] = None     # bid（進行役が代わりに指名するとき）
@@ -320,6 +323,33 @@ async def _apply_and_save(draft_id: str, action: str, payload: dict, x_host_toke
                 result['seat'] = {'id': pid, 'token': new_seat_token}
             return result
     raise HTTPException(status_code=409, detail='ほかの操作と重なりました。もう一度お試しください')
+
+
+class PasscodeBody(BaseModel):
+    passcode: Optional[str] = None
+    host_token: Optional[str] = None
+
+
+@router.post("/team-draft/{draft_id}/passcode-check")
+async def check_passcode(draft_id: str, body: PasscodeBody):
+    """参加者用URLの入口で、パスコードが合っているか確かめる"""
+    await _ensure_table()
+    row = await _load(draft_id)
+    if not row:
+        raise HTTPException(status_code=404, detail='ドラフトが見つかりません')
+    return {'ok': logic.passcode_ok(row['state'], body.passcode)}
+
+
+@router.post("/team-draft/{draft_id}/passcode-view")
+async def view_passcode(draft_id: str, body: PasscodeBody):
+    """進行役に、いまのパスコードを返す（参加者に伝えるため）"""
+    await _ensure_table()
+    row = await _load(draft_id)
+    if not row:
+        raise HTTPException(status_code=404, detail='ドラフトが見つかりません')
+    if not body.host_token or not hmac.compare_digest(body.host_token, row['host_token']):
+        raise HTTPException(status_code=403, detail='進行役の端末でだけ見られます')
+    return {'passcode': row['state'].get('passcode') or ''}
 
 
 @router.post("/team-draft/{draft_id}/photo")

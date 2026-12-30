@@ -36,6 +36,7 @@ DBを使わない純粋な関数だけを置く。ルーター（api/routers/tea
 一斉公開は r1_events[].steps）に1つずつ足し、画面はその時刻から1人分の演出を再生する。
 """
 
+import hmac
 import random
 import time
 from typing import Any, Dict, List, Optional
@@ -89,6 +90,23 @@ def clean_name(raw: Any) -> str:
     if len(name) > MAX_NAME_LENGTH:
         raise DraftError(f'名前が長すぎます（{MAX_NAME_LENGTH}文字まで）')
     return name
+
+
+MAX_PASSCODE_LENGTH = 20
+
+
+def clean_passcode(raw: Any) -> str:
+    """パスコードは前後の空白を除いた文字列。空なら設定しない（だれでも参加できる）"""
+    code = str(raw or '').strip()
+    if len(code) > MAX_PASSCODE_LENGTH:
+        raise DraftError(f'パスコードが長すぎます（{MAX_PASSCODE_LENGTH}文字まで）')
+    return code
+
+
+def passcode_ok(state: Dict[str, Any], raw: Any) -> bool:
+    """パスコードが設定されていなければ常に通す"""
+    code = state.get('passcode') or ''
+    return not code or hmac.compare_digest(str(raw or '').strip().encode(), code.encode())
 
 
 def new_state(title: Optional[str], team_count: int) -> Dict[str, Any]:
@@ -393,7 +411,15 @@ def apply_action(
         if seat:
             name = next((p['name'] for p in s['participants'] if p['id'] == seat), '')
             raise DraftError(f'この端末は「{name}」さんとして参加しています', status=409)
+        if not passcode_ok(s, payload.get('passcode')):
+            raise DraftError('パスコードが違います。進行役に確かめてください', status=403)
         _add_participant(s, payload.get('name'), payload.get('token'), payload.get('position'))
+        return s
+
+    if action == 'set_passcode':
+        # 参加者用URLから参加するときのパスコード。空にすると外す（進行役が代わりに追加する人には要らない）
+        require_host()
+        s['passcode'] = clean_passcode(payload.get('passcode'))
         return s
 
     if action == 'leave':
