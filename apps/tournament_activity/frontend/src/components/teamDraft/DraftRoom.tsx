@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   type DraftState, type Seat, PICK_REVEAL_MS, ANNOUNCE_STEP_MS, announceStartsAt, draftUrl, hostKey, hostUrl, loadSeat,
   LOTTERY_SPIN_MS, R1_SUMMARY_MS, R1_WINNER_HOLD_MS, ROULETTE_SPIN_MS, lotteryEndsAt, nameMap, r1StepReadyAt, rouletteEndsAt,
-  seatKey, simRounds, teamColor, pairingEndsAt, viewUrl,
+  seatKey, simRounds, teamColor, pairingEndsAt, viewUrl, passKey,
 } from '../../utils/teamDraft'
 import { type DraftAct, apiUrl, fetchHostToken, useDraft, useNow } from './useDraft'
 import { Spinner } from './effects'
@@ -33,6 +33,12 @@ export default function DraftRoom({ id, adminView, viewOnly = false }: { id: str
     })
   }, [claiming, id])
   const [seat, setSeat] = useState<Seat | null>(() => loadSeat(id))
+  const [passcode, setPasscode] = useState(() => localStorage.getItem(passKey(id)))
+  const savePasscode = (next: string | null) => {
+    if (next !== null) localStorage.setItem(passKey(id), next)
+    else localStorage.removeItem(passKey(id))
+    setPasscode(next)
+  }
 
   // 演出中だけ毎フレーム描き直す
   const snapshot = serverNow()
@@ -59,6 +65,11 @@ export default function DraftRoom({ id, adminView, viewOnly = false }: { id: str
     if (next) localStorage.setItem(seatKey(id), JSON.stringify(next))
     else localStorage.removeItem(seatKey(id))
     setSeat(next)
+  }
+
+  // パスコードが設定された参加者用URLは、入れるまで中を見せない（参加済みの端末・進行役・閲覧用URLは除く）
+  if (draft.has_passcode && !me && !adminView && !viewOnly && passcode === null) {
+    return <PasscodeGate id={id} title={draft.title} onOk={savePasscode} />
   }
 
   return (
@@ -94,7 +105,8 @@ export default function DraftRoom({ id, adminView, viewOnly = false }: { id: str
         {draft.phase === 'lobby' && (
           <Lobby
             draft={draft} isHost={isHost} me={me} myName={myName ?? null} act={act} tokens={tokens} onSeat={saveSeat}
-            uploadPhoto={uploadPhoto} viewOnly={viewOnly}
+            uploadPhoto={uploadPhoto} viewOnly={viewOnly} passcode={passcode}
+            onPasscodeRejected={() => savePasscode(null)}
           />
         )}
         {draft.phase === 'leader_lottery' && <LeaderLottery draft={draft} now={now} onHost={hostAct} />}
@@ -148,9 +160,11 @@ function startProblems(d: DraftState): string[] {
 
 type UploadPhoto = (player: string, photo: Blob, tokens: { host?: string | null; seat?: string | null }) => Promise<string | null>
 
-function Lobby({ draft, isHost, me, myName, act, tokens, onSeat, uploadPhoto, viewOnly }: {
+function Lobby({ draft, isHost, me, myName, act, tokens, onSeat, uploadPhoto, viewOnly, passcode, onPasscodeRejected }: {
   uploadPhoto: UploadPhoto
   viewOnly: boolean
+  passcode: string | null
+  onPasscodeRejected: () => void
   draft: DraftState
   isHost: boolean
   me: Seat | null
@@ -163,8 +177,12 @@ function Lobby({ draft, isHost, me, myName, act, tokens, onSeat, uploadPhoto, vi
   const [error, setError] = useState('')
 
   const join = async (name: string, position: string, photo: Blob | null) => {
-    const { error: err, data } = await act({ action: 'join', name, position }, tokens)
-    if (err) return err
+    const { error: err, data } = await act({ action: 'join', name, position, ...(passcode ? { passcode } : {}) }, tokens)
+    if (err) {
+      // 進行役がパスコードを変えたときは、入口に戻して入れ直してもらう
+      if (err.includes('パスコード')) onPasscodeRejected()
+      return err
+    }
     const s = data?.seat as Seat | undefined
     if (s) {
       onSeat(s)
@@ -518,6 +536,7 @@ function HostPanel({ draft, now, hostToken, act }: {
       <div className="td-host-head">🎙 進行役メニュー</div>
       <CopyRow label="参加者用URL（全員に配る）" url={draftUrl(draft.id)} />
       <CopyRow label="閲覧用URL（参加せずに見るだけの人に配る）" url={viewUrl(draft.id)} />
+      <PasscodeSetting draft={draft} hostToken={hostToken} act={act} />
       <CopyRow label="管理用URL（別の端末で進行するとき用。参加者には配らない）" url={hostUrl(draft.id, hostToken)} secret />
 
       {draft.phase === 'lobby' && <Settings draft={draft} busy={busy} onSave={body => run({ action: 'configure', ...body })} />}
@@ -628,6 +647,115 @@ function Settings({ draft, busy, onSave }: {
       </select>
       <button className="td-btn td-btn-ghost" onClick={() => setOpen(false)}>やめる</button>
       <button className="td-btn td-btn-primary" disabled={busy} onClick={() => { onSave({ title, team_count: teamCount }); setOpen(false) }}>保存</button>
+    </div>
+  )
+}
+
+/** 参加者用URLの入口。パスコードが合えばこの端末に覚えて、いつもの画面に進む */
+function PasscodeGate({ id, title, onOk }: { id: string; title: string; onOk: (passcode: string) => void }) {
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const submit = async () => {
+    if (!value.trim() || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const res = await fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(id)}/passcode-check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: value }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.ok) onOk(value.trim())
+      else setError(res.ok ? 'パスコードが違います' : '確かめられませんでした。もう一度お試しください')
+    } catch {
+      setError('通信に失敗しました。もう一度お試しください')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="td-center">
+      <div className="td-welcome td-passgate td-pop-in">
+        <div className="td-welcome-title">🔒 {title}</div>
+        <p className="td-hint">参加するにはパスコードが必要です。進行役から聞いたパスコードを入れてください。</p>
+        <div className="td-passgate-row">
+          <input
+            value={value}
+            autoFocus
+            inputMode="text"
+            maxLength={20}
+            placeholder="パスコード"
+            onChange={e => setValue(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) submit() }}
+          />
+          <button className="td-btn td-btn-primary" disabled={busy || !value.trim()} onClick={submit}>{busy ? '確認中…' : '入る'}</button>
+        </div>
+        {error && <div className="td-error">{error}</div>}
+      </div>
+    </div>
+  )
+}
+
+/** 進行役メニューのパスコード。空で保存するとパスコード無し（だれでも参加できる） */
+function PasscodeSetting({ draft, hostToken, act }: { draft: DraftState; hostToken: string; act: DraftAct }) {
+  const [current, setCurrent] = useState('')
+  const [value, setValue] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    fetch(`${apiUrl}/api/team-draft/${encodeURIComponent(draft.id)}/passcode-view`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ host_token: hostToken }),
+    })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (alive && d) setCurrent(d.passcode ?? '') })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [draft.id, draft.has_passcode, hostToken])
+
+  const save = async (next: string) => {
+    setBusy(true)
+    setError('')
+    const { error: err } = await act({ action: 'set_passcode', passcode: next }, { host: hostToken })
+    setBusy(false)
+    if (err) { setError(err); return }
+    setCurrent(next.trim())
+    setEditing(false)
+  }
+
+  return (
+    <div className="td-share">
+      <div className="td-share-label">参加者用URLのパスコード（入れた人だけ参加できる。閲覧用URLには要らない）</div>
+      {editing ? (
+        <div className="td-share-row">
+          <input
+            className="td-passcode-input"
+            value={value}
+            autoFocus
+            maxLength={20}
+            placeholder="空にするとパスコード無し"
+            onChange={e => setValue(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) save(value) }}
+          />
+          <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => setEditing(false)}>やめる</button>
+          <button className="td-btn td-btn-primary" disabled={busy} onClick={() => save(value)}>{busy ? '保存中…' : '保存'}</button>
+        </div>
+      ) : (
+        <div className="td-share-row">
+          <span className="td-share-url">{current ? <>🔒 <b>{current}</b></> : 'なし（だれでも参加できる）'}</span>
+          <button className="td-btn td-btn-ghost" onClick={() => { setValue(current); setEditing(true) }}>{current ? '変える' : '設定する'}</button>
+          {current && <button className="td-btn td-btn-ghost" disabled={busy} onClick={() => save('')}>外す</button>}
+        </div>
+      )}
+      {error && <div className="td-error">{error}</div>}
     </div>
   )
 }

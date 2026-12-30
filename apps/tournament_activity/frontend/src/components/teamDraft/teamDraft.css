@@ -767,3 +767,11 @@
 .td-crop-zoom { display: flex; align-items: center; gap: 8px; width: 100%; color: #94a3b8; }
 .td-crop-zoom input { flex: 1; }
 .td-crop-actions { display: flex; gap: 10px; }
+
+/* 参加のパスコード */
+.td-passgate { max-width: 420px; width: 100%; }
+.td-passgate-row { display: flex; gap: 8px; margin-top: 8px; }
+.td-passgate-row input, .td-passcode-input {
+  flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid #475569;
+  background: #0b1220; color: #f1f5f9; font-size: 16px; font-family: inherit;
+}

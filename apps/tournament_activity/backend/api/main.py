@@ -48,7 +48,7 @@ def _extract_actor(body_bytes: bytes, request: Request) -> str | None:
 
 
 # 監査ログに残さない項目（チーム分けドラフトの合言葉）
-_REDACT_KEYS = {"host_token", "seat_token"}
+_REDACT_KEYS = {"host_token", "seat_token", "passcode"}
 
 
 def _redact(body_bytes: bytes) -> bytes:

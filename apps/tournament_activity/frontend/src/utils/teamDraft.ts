@@ -64,6 +64,8 @@ export interface DraftState {
   picks: DraftPick[]
   /** 1巡目で指名を済ませたリーダー（中身は一斉公開まで返ってこない） */
   bid_leaders: string[]
+  /** 参加にパスコードが要るか（パスコードそのものは返らない） */
+  has_passcode?: boolean
   r1_events: R1Event[]
   /** 4巡目以降に指名するペア（進行役がランダムに組む。前衛を先に並べる。余りは1人の組） */
   pairs?: string[][]
@@ -322,6 +324,8 @@ export const clamp01 = (x: number) => Math.min(1, Math.max(0, x))
 // この端末が参加した記録（参加者IDと合言葉）と、進行役の合言葉
 export const seatKey = (id: string) => `team_draft_seat_${id}`
 export const hostKey = (id: string) => `team_draft_host_${id}`
+/** 参加者用URLの入口で入れたパスコード（一度入れた端末は聞き直さない） */
+export const passKey = (id: string) => `team_draft_pass_${id}`
 
 export interface Seat {
   id: string
